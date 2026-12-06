@@ -20,7 +20,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 history.scrollRestoration = 'manual';
 scrollTo(0, 0);
-document.body.classList.add('loading');
+document.body.classList.add('loading', 'intro-pending');
 
 // ------------------------------------------------------------- core systems
 const gallery = new Gallery($('#gallery'), { mobile });
@@ -68,7 +68,6 @@ $$('a[href^="#"]').forEach(a => a.addEventListener('click', e => {
 }));
 const bar = $('.nav-progress i');
 ScrollTrigger.create({ start: 0, end: 'max', onUpdate: s => bar.style.setProperty('--sp', s.progress.toFixed(4)) });
-gsap.from('.nav > *', { opacity: 0, y: -20, stagger: 0.1, duration: 1.2, delay: 3.2, ease: 'expo.out' });
 
 // ------------------------------------------------------------- loader
 async function load() {
@@ -92,11 +91,26 @@ async function load() {
   }));
   await Promise.all([Promise.all(tasks), new Promise(r => setTimeout(r, reduced ? 300 : 2600))]);
   await new Promise(r => setTimeout(r, 300));
-  await gsap.to(ring, { '--out': 1, duration: reduced ? 0.3 : 1.5, ease: 'power2.inOut' });
+  // Brush-wipe the loader away to reveal the starry sky, then start the single animated hero intro seamlessly
+  const wipeDur = reduced ? 0.3 : 1.35;
+  let introStarted = false;
+  const startIntro = () => {
+    if (introStarted) return;
+    introStarted = true;
+    document.body.classList.remove('intro-pending');
+    heroIntro();
+  };
+  const wipe = gsap.to(ring, {
+    '--out': 1,
+    duration: wipeDur,
+    ease: 'power2.inOut',
+    onUpdate() { if (!introStarted && this.progress() >= 0.78) startIntro(); },
+  });
+  await wipe;
+  startIntro();
   ring.remove();
   document.body.classList.remove('loading');
   lenis.start();
-  heroIntro();
   if (!reduced) setTimeout(() => engine.warmMode(1), 800);
 }
 
@@ -105,7 +119,9 @@ function heroIntro() {
   const sub = SplitText.create('.hero-sub', { type: 'chars' });
   const lat = SplitText.create('.latin', { type: 'chars' });
   const tl = gsap.timeline({ defaults: { ease: 'expo.out' } });
-  tl.from('.rays', { scale: 0, opacity: 0, duration: 2.4 }, 0)
+  tl.from('.nav', { opacity: 0, duration: 0.9, ease: 'power2.out' }, 0.2)
+    .from('.nav > *', { opacity: 0, y: -20, stagger: 0.1, duration: 1.2 }, 0.25)
+    .from('.rays', { scale: 0, opacity: 0, duration: 2.4 }, 0)
     .from('.hero-portrait img', { opacity: 0, scale: 1.18, filter: 'blur(10px)', duration: 2.2, clearProps: 'filter' }, 0.1)
     .from('.hero-frame', { xPercent: -80, yPercent: 30, rotate: -38, scale: 0.7, opacity: 0, duration: 2.2 }, 0.35)
     .from('.hero-title b', { yPercent: 120, rotate: 14, opacity: 0, stagger: 0.07, duration: 1.6 }, 0.7)

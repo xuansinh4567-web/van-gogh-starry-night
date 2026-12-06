@@ -9,8 +9,14 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='%230b1a3f'/><circle cx='40' cy='24' r='9' fill='%23f2c14e'/><path d='M8 44c10-8 20-4 28-10s16-6 22-2' stroke='%235f9fd8' stroke-width='4' fill='none'/></svg>" />
   <link rel="preload" href="/img/selfportrait-md.webp" as="image" />
   <link rel="preload" href="/img/starry-full-md.webp" as="image" />
+  <style>
+    html, body { background: #050a1a; margin: 0; }
+    body.loading { overflow: hidden; }
+    body.intro-pending .hero, body.intro-pending .nav, body.intro-pending #thanks, body.intro-pending #catalogue, body.intro-pending #now-passing { opacity: 0; visibility: hidden; }
+    #loader { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: radial-gradient(70% 60% at 50% 45%, #0e2050 0%, #050a1a 70%); }
+  </style>
 </head>
-<body>
+<body class="loading intro-pending">
   <canvas id="stage" aria-hidden="true"></canvas>
   <canvas id="gallery" aria-hidden="true"></canvas>
   <canvas id="trail" aria-hidden="true"></canvas>
