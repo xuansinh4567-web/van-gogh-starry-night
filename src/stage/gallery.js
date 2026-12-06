@@ -50,7 +50,24 @@ function prescale(src, targetH) {
   return c;
 }
 
-const loadImg = src => new Promise(res => { const i = new Image(); i.decoding = 'async'; i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
+const loadImg = src => new Promise(res => {
+  const i = new Image();
+  i.decoding = 'async';
+  i.onload = () => (i.decode ? i.decode().then(() => res(i), () => res(i)) : res(i));
+  i.onerror = () => res(null);
+  i.src = src;
+});
+
+function makePoolSprite() {
+  const c = document.createElement('canvas'); c.width = c.height = 96;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(48, 48, 0, 48, 48, 48);
+  g.addColorStop(0, 'rgba(255,196,120,1)');
+  g.addColorStop(0.5, 'rgba(214,140,70,0.38)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 96, 96);
+  return c;
+}
 
 // ---------------------------------------------------------------- the gallery
 export class Gallery {
@@ -62,22 +79,41 @@ export class Gallery {
     const ea = aspectOf(endPainting.key);
     this.end = { ...endPainting, x: END.x, y: END.y, h: END.h, w: END.h * ea, frame: 2.3 };
     this.amt = 0; this.prevX = null; this.prevT = 0;
+    this._lastT = -1; this._lastPhase = ''; this._lastDraw = -1;
     this.motes = Array.from({ length: 14 }, () => [Math.random(), Math.random(), 0.3 + Math.random() * 0.7]);
     this.wall = this.makeWall();
     this.brush = this.makeBrush();
+    this.poolSprite = makePoolSprite();
     this.fig = {};
     this.masks = this.makeMasks();
     this.resize();
   }
 
   load() {
-    const size = this.mobile ? 'sm' : 'md';
-    const jobs = this.items.map(async it => { it.img = await loadImg(img(it.key, size)); this.prep(it); });
-    jobs.push(loadImg(img(this.end.key, 'md')).then(i => { this.end.img = i; this.prep(this.end); }));
-    jobs.push(loadImg(img('starry', 'sm')).then(i => (this.sky = i)));
-    this.end.hdP = loadImg(img(this.end.key, 'hd')).then(i => (this.end.hd = i));
-    for (const k of ['body', 'head', ...fig.states.map((_, i) => 'state' + (i + 1))]) jobs.push(loadImg(`/img/vincent-${k}.webp`).then(i => (this.fig[k] = i)));
-    return Promise.all(jobs);
+    const size = (this.mobile || this.H * this.dpr * 0.55 <= 720) ? 'sm' : 'md';
+    const loadItem = async it => { it.img = await loadImg(img(it.key, size)); this.prep(it); this._lastDraw = -1; };
+    // block initial loader only on the entrance paintings, Vincent & doorway sky
+    const jobs = this.items.slice(0, 3).map(loadItem);
+    jobs.push(loadImg(img('starry', 'sm')).then(i => { this.sky = i; this._lastDraw = -1; }));
+    for (const k of ['body', 'head', ...fig.states.map((_, i) => 'state' + (i + 1))]) {
+      jobs.push(loadImg(`/img/vincent-${k}.webp`).then(i => { this.fig[k] = i; this._lastDraw = -1; }));
+    }
+    // stream the remaining wall paintings + finale painting lazily in small pairs
+    const rest = this.items.slice(3);
+    const streamRest = async () => {
+      this.end.img = await loadImg(img(this.end.key, 'md'));
+      this.prep(this.end); this._lastDraw = -1;
+      for (let i = 0; i < rest.length; i += 2) {
+        await Promise.all(rest.slice(i, i + 2).map(loadItem));
+        await new Promise(r => setTimeout(r, 40));
+      }
+      if (!this.mobile) {
+        this.end.hdP = loadImg(img(this.end.key, 'hd')).then(i => { this.end.hd = i; this._lastDraw = -1; });
+      }
+    };
+    const ready = Promise.all(jobs);
+    ready.then(() => setTimeout(streamRest, 120));
+    return ready;
   }
 
   prep(it) { if (it.img) it.bmp = prescale(it.img, it.h * this.k * (this.SW || 1.6) * 1.05); }
@@ -125,7 +161,7 @@ export class Gallery {
 
   resize() {
     this.W = innerWidth; this.H = innerHeight;
-    this.dpr = Math.min(devicePixelRatio || 1, 2);
+    this.dpr = Math.min(devicePixelRatio || 1, 1.5);
     this.canvas.width = Math.round(this.W * this.dpr); this.canvas.height = Math.round(this.H * this.dpr);
     this.k = (this.H / 100) * this.dpr;                 // device px per world unit
     this.viewW = (this.W / this.H) * 100;               // screen width in units
@@ -134,8 +170,29 @@ export class Gallery {
     this.px = portrait ? 0.42 : 0.25;                    // where the last painting sits when he looks up at it
     this.SW = portrait ? 1.3 : 1.6;                      // walking: close, head-to-chest
     this.SL = portrait ? 1.0 : 1.15;                     // looking up: a step back to show the painting
-    this.pattern = this.ctx.createPattern(this.wall, 'repeat');
-    this.brushPat = this.ctx.createPattern(this.brush, 'repeat');
+    const ctx = this.ctx;
+    this.pattern = ctx.createPattern(this.wall, 'repeat');
+    this.pattern.setTransform(new DOMMatrix().scale(18 / 256));
+    this.brushPat = ctx.createPattern(this.brush, 'repeat');
+    this.brushPat.setTransform(new DOMMatrix().scale(42 / 512));
+    // cache static world-space & screen-space gradients
+    const wg = ctx.createLinearGradient(0, CEIL, 0, FLOOR);
+    wg.addColorStop(0, 'rgba(4,8,18,0.55)'); wg.addColorStop(0.45, 'rgba(4,8,18,0)'); wg.addColorStop(1, 'rgba(4,8,18,0.35)');
+    this._wg = wg;
+    const cg = ctx.createLinearGradient(0, CEIL, 0, CEIL + 5);
+    cg.addColorStop(0, 'rgba(0,0,0,0.6)'); cg.addColorStop(1, 'rgba(0,0,0,0)');
+    this._cg = cg;
+    const fg0 = ctx.createLinearGradient(0, FLOOR, 0, 100);
+    fg0.addColorStop(0, '#1a100a'); fg0.addColorStop(0.35, '#3b2414'); fg0.addColorStop(1, '#22140b');
+    this._fg0 = fg0;
+    const ao = ctx.createLinearGradient(0, FLOOR, 0, FLOOR + 4);
+    ao.addColorStop(0, 'rgba(0,0,0,0.55)'); ao.addColorStop(1, 'rgba(0,0,0,0)');
+    this._ao = ao;
+    const Wd = this.canvas.width, Hd = this.canvas.height;
+    const vg = ctx.createRadialGradient(Wd / 2, Hd * 0.45, Math.min(Wd, Hd) * 0.35, Wd / 2, Hd / 2, Math.hypot(Wd, Hd) * 0.6);
+    vg.addColorStop(0, 'rgba(2,4,10,0)'); vg.addColorStop(1, 'rgba(2,4,10,0.5)');
+    this._vg = vg;
+    this._lastDraw = -1;
     this.items.forEach(it => this.prep(it)); this.prep(this.end);
   }
 
@@ -158,6 +215,11 @@ export class Gallery {
   // ------------------------------------------------------------ frame
   draw(phase, t, time) {
     const now = performance.now() / 1000;
+    // when completely stationary (not scrolling, walk settled), pace gentle ambient breathing/dust at ~28fps
+    if (phase === this._lastPhase && Math.abs(t - this._lastT) < 1e-5 && this.amt < 0.005 && this._lastDraw > 0 && now - this._lastDraw < 0.036) {
+      return;
+    }
+    this._lastPhase = phase; this._lastT = t; this._lastDraw = now;
     const vw = this.viewW, SW = this.SW, SL = this.SL;
     const walkCam = vx => ({ cx: vx - (this.fx - 0.5) * vw / SW, cy: PCY + 20 / SW, s: SW });
     const lookCam = { cx: END.x + (0.5 - this.px) * vw / SL, cy: END.y + 9 / SL, s: SL };
@@ -210,20 +272,16 @@ export class Gallery {
 
     // ---- wall
     ctx.fillStyle = '#17263f'; ctx.fillRect(x0, y0, x1 - x0, FLOOR - y0);
-    const wg = ctx.createLinearGradient(0, CEIL, 0, FLOOR);
-    wg.addColorStop(0, 'rgba(4,8,18,0.55)'); wg.addColorStop(0.45, 'rgba(4,8,18,0)'); wg.addColorStop(1, 'rgba(4,8,18,0.35)');
-    ctx.fillStyle = wg; ctx.fillRect(x0, CEIL, x1 - x0, FLOOR - CEIL);
-    this.pattern.setTransform(new DOMMatrix().scale(18 / 256));
+    ctx.fillStyle = this._wg; ctx.fillRect(x0, CEIL, x1 - x0, FLOOR - CEIL);
     ctx.fillStyle = this.pattern; ctx.fillRect(x0, y0, x1 - x0, FLOOR - y0);
-    this.paint(ctx, x0, y0, x1, FLOOR, 0.55);
+    this.paint(ctx, x0, y0, x1, 61, 0.55);
 
     // ---- warm light pools on the wall (additive)
     ctx.globalCompositeOperation = 'lighter';
     const pool = (x, y, rw, rh, a) => {
-      ctx.save(); ctx.translate(x, y); ctx.scale(rw, rh);
-      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-      g.addColorStop(0, `rgba(255,196,120,${a})`); g.addColorStop(0.5, `rgba(214,140,70,${a * 0.38})`); g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g; ctx.fillRect(-1, -1, 2, 2); ctx.restore();
+      ctx.globalAlpha = a;
+      ctx.drawImage(this.poolSprite, x - rw, y - rh, rw * 2, rh * 2);
+      ctx.globalAlpha = 1;
     };
     const beam = (x, w, yTop, a) => {
       const g = ctx.createLinearGradient(0, yTop, 0, FLOOR);
@@ -238,9 +296,7 @@ export class Gallery {
 
     // ---- ceiling, cornice and light track
     ctx.fillStyle = '#080d19'; ctx.fillRect(x0, y0, x1 - x0, CEIL - y0);
-    const cg = ctx.createLinearGradient(0, CEIL, 0, CEIL + 5);
-    cg.addColorStop(0, 'rgba(0,0,0,0.6)'); cg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = cg; ctx.fillRect(x0, CEIL, x1 - x0, 5);
+    ctx.fillStyle = this._cg; ctx.fillRect(x0, CEIL, x1 - x0, 5);
     ctx.fillStyle = '#8a6a34'; ctx.fillRect(x0, CEIL - 0.5, x1 - x0, 0.5);
     ctx.fillStyle = '#3a2c17'; ctx.fillRect(x0, CEIL, x1 - x0, 0.35);
     ctx.fillStyle = '#05080f'; ctx.fillRect(x0, CEIL + 0.9, x1 - x0, 0.45);
@@ -279,9 +335,7 @@ export class Gallery {
 
     // ---- floor: polished boards in perspective
     const fy1 = Math.max(y1, 101);
-    const fg0 = ctx.createLinearGradient(0, FLOOR, 0, 100);
-    fg0.addColorStop(0, '#1a100a'); fg0.addColorStop(0.35, '#3b2414'); fg0.addColorStop(1, '#22140b');
-    ctx.fillStyle = fg0; ctx.fillRect(x0, FLOOR, x1 - x0, fy1 - FLOOR);
+    ctx.fillStyle = this._fg0; ctx.fillRect(x0, FLOOR, x1 - x0, fy1 - FLOOR);
     ctx.globalCompositeOperation = 'lighter';
     for (const it of this.items) if (inView(it.x, it.w * 2)) pool(it.x, FLOOR + 7, it.w * 0.9 + 6, 3.2, 0.16);
     if (inView(E.x, E.w * 2)) pool(E.x, FLOOR + 7, E.w + 8, 3.4, 0.18);
@@ -299,9 +353,7 @@ export class Gallery {
     for (let j = 1; j < 9; j++) { const yy = VPY + (FLOOR - VPY) * Math.pow(1.11, j * 1.6); if (yy > fy1) break; ctx.moveTo(x0, yy); ctx.lineTo(x1, yy); }
     ctx.stroke();
     this.paint(ctx, x0, FLOOR, x1, fy1, 0.4);
-    const ao = ctx.createLinearGradient(0, FLOOR, 0, FLOOR + 4);
-    ao.addColorStop(0, 'rgba(0,0,0,0.55)'); ao.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = ao; ctx.fillRect(x0, FLOOR, x1 - x0, 4);
+    ctx.fillStyle = this._ao; ctx.fillRect(x0, FLOOR, x1 - x0, 4);
 
     // ---- velvet rope before the last painting
     if (inView(E.x * 1.1, 70)) {
@@ -337,17 +389,16 @@ export class Gallery {
     // ---- soft vignette (fades away as we dive into the painting)
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.figure(ctx, Wd, Hd);
-    const va = 0.5 * (1 - zoomE);
-    if (va > 0.01) {
-      const vg = ctx.createRadialGradient(Wd / 2, Hd * 0.45, Math.min(Wd, Hd) * 0.35, Wd / 2, Hd / 2, Math.hypot(Wd, Hd) * 0.6);
-      vg.addColorStop(0, 'rgba(2,4,10,0)'); vg.addColorStop(1, `rgba(2,4,10,${va})`);
-      ctx.fillStyle = vg; ctx.fillRect(0, 0, Wd, Hd);
+    const va = 1 - zoomE;
+    if (va > 0.02) {
+      ctx.globalAlpha = va;
+      ctx.fillStyle = this._vg; ctx.fillRect(0, 0, Wd, Hd);
+      ctx.globalAlpha = 1;
     }
   }
 
   /** overlay the oil-paint brush texture on a world rectangle */
   paint(ctx, x0, y0, x1, y1, a) {
-    this.brushPat.setTransform(new DOMMatrix().scale(42 / 512));
     ctx.save(); ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = a;
     ctx.fillStyle = this.brushPat; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     ctx.restore();
@@ -467,11 +518,12 @@ export class Gallery {
   painting(ctx, it, f, S, light) {
     const { x, h, w } = it, y = it.y ?? PCY;
     const L = x - w / 2, T = y - h / 2;
-    // cast shadow
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 2.4 * S; ctx.shadowOffsetY = 1.4 * S;
-    ctx.fillStyle = '#3a2a12'; ctx.fillRect(L - f, T - f, w + 2 * f, h + 2 * f);
-    ctx.restore();
+    // soft layered cast shadow (avoids expensive per-frame Gaussian shadowBlur)
+    const sx = L - f, sy = T - f, sw = w + 2 * f, sh = h + 2 * f;
+    ctx.fillStyle = 'rgba(0,0,0,0.11)'; ctx.fillRect(sx - 1.8, sy - 0.5, sw + 3.6, sh + 3.8);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)'; ctx.fillRect(sx - 1.1, sy + 0.2, sw + 2.2, sh + 2.6);
+    ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.fillRect(sx - 0.5, sy + 0.7, sw + 1.0, sh + 1.6);
+    ctx.fillStyle = 'rgba(0,0,0,0.26)'; ctx.fillRect(sx, sy + 1.0, sw, sh + 0.9);
     // gilded frame
     const g = ctx.createLinearGradient(L - f, T - f, L + w + f, T + h + f);
     g.addColorStop(0, '#f2d38b'); g.addColorStop(0.25, '#a8772c'); g.addColorStop(0.5, '#e6bd68'); g.addColorStop(0.75, '#7e561e'); g.addColorStop(1, '#c99a48');

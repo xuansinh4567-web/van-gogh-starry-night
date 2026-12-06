@@ -68,6 +68,8 @@ export function initOverlay({ engine, onOpenArt, onGoto }) {
     el.classList.toggle('on', a > 0.001);
   };
 
+  const npTitle = $('strong', np), npSub = $('em', np);
+  let lastNear = -2, lastActive = -2, lastCapBg = -1, lastDotsOn = false;
   const walk = segs.find(s => s.type === 'walk');
   return function update(P) {
     // catalogue: fades in while walking through the hall
@@ -75,8 +77,11 @@ export function initOverlay({ engine, onOpenArt, onGoto }) {
     setA(cat, ca);
     const st = engine.segmentAt(P);   // fresh — engine.state lags one frame behind the scroll
     const near = st.seg?.type === 'walk' ? engine.gallery.nearest(st.t) : -1;
-    catItems.forEach((li, i) => li.classList.toggle('active', i === near));
-    if (near >= 0) { $('strong', np).textContent = collection[near].title; $('em', np).textContent = `${collection[near].place} · ${collection[near].year}`; }
+    if (near !== lastNear) {
+      lastNear = near;
+      catItems.forEach((li, i) => li.classList.toggle('active', i === near));
+      if (near >= 0) { npTitle.textContent = collection[near].title; npSub.textContent = `${collection[near].place} · ${collection[near].year}`; }
+    }
     setA(np, near >= 0 ? ca : 0);
 
     let maxA = 0, active = -1;
@@ -89,9 +94,11 @@ export function initOverlay({ engine, onOpenArt, onGoto }) {
       if (a > maxA) { maxA = a; }
       if (P >= h.start - 0.6 && P < h.end + 0.6) active = i;
     });
-    caps.style.setProperty('--cap-bg', Math.max(maxA, ca).toFixed(3));
-    dotEls.forEach((b, i) => b.classList.toggle('active', i === active));
-    dots.classList.toggle('on', P > holds[0].start - 0.3 && P < holds[holds.length - 1].end + 0.3);
+    const capBg = Math.max(maxA, ca);
+    if (Math.abs(capBg - lastCapBg) >= 0.002) { lastCapBg = capBg; caps.style.setProperty('--cap-bg', capBg.toFixed(3)); }
+    if (active !== lastActive) { lastActive = active; dotEls.forEach((b, i) => b.classList.toggle('active', i === active)); }
+    const dotsOn = P > holds[0].start - 0.3 && P < holds[holds.length - 1].end + 0.3;
+    if (dotsOn !== lastDotsOn) { lastDotsOn = dotsOn; dots.classList.toggle('on', dotsOn); }
   };
 }
 

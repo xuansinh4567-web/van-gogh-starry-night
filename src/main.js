@@ -39,7 +39,10 @@ const museum = $('#museum');
 const U = engine.timeline.total;
 museum.style.height = `${(U + 1) * 100}vh`;
 const unitsToY = P => museumST.start + (P / U) * (museumST.end - museumST.start);
-const goto = (P, opts = {}) => lenis.scrollTo(unitsToY(P), { duration: 2.4, easing: t => 1 - Math.pow(1 - t, 4), ...opts });
+const goto = (P, opts = {}) => {
+  engine.prefetchFor(P);
+  return lenis.scrollTo(unitsToY(P), { duration: 2.4, easing: t => 1 - Math.pow(1 - t, 4), ...opts });
+};
 
 const openArt = initLightbox({ lenis });
 const overlay = initOverlay({ engine, onOpenArt: openArt, onGoto: goto });
@@ -76,7 +79,6 @@ async function load() {
     document.fonts.ready,
     gallery.load(),
     engine.loadTexture(chain[0].key),
-    engine.loadTexture(chain[1].key),
     ...['selfportrait-md', 'starry-full-md', 'starry-sm', 'selfportrait-sm'].map(pic),
   ];
   let done = 0;
@@ -89,14 +91,13 @@ async function load() {
     } });
   }));
   await Promise.all([Promise.all(tasks), new Promise(r => setTimeout(r, reduced ? 300 : 2600))]);
-  await new Promise(r => setTimeout(r, 500));
-  chain.forEach(s => engine.loadTexture(s.key));
-engine.loadTexture('finale');
+  await new Promise(r => setTimeout(r, 300));
   await gsap.to(ring, { '--out': 1, duration: reduced ? 0.3 : 1.5, ease: 'power2.inOut' });
   ring.remove();
   document.body.classList.remove('loading');
   lenis.start();
   heroIntro();
+  if (!reduced) setTimeout(() => engine.warmMode(1), 800);
 }
 
 // ------------------------------------------------------------- hero
@@ -105,7 +106,7 @@ function heroIntro() {
   const lat = SplitText.create('.latin', { type: 'chars' });
   const tl = gsap.timeline({ defaults: { ease: 'expo.out' } });
   tl.from('.rays', { scale: 0, opacity: 0, duration: 2.4 }, 0)
-    .from('.hero-portrait img', { opacity: 0, scale: 1.18, filter: 'blur(24px)', duration: 2.6 }, 0.1)
+    .from('.hero-portrait img', { opacity: 0, scale: 1.18, filter: 'blur(10px)', duration: 2.2, clearProps: 'filter' }, 0.1)
     .from('.hero-frame', { xPercent: -80, yPercent: 30, rotate: -38, scale: 0.7, opacity: 0, duration: 2.2 }, 0.35)
     .from('.hero-title b', { yPercent: 120, rotate: 14, opacity: 0, stagger: 0.07, duration: 1.6 }, 0.7)
     .from('.arc-text text', { opacity: 0, letterSpacing: '0.6em', duration: 2.2 }, 0.9)
