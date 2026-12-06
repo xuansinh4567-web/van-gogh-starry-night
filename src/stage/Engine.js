@@ -133,6 +133,7 @@ export class Engine {
       uHeroCur: { value: new THREE.Vector4() },
       uHeroFx: { value: new THREE.Vector4(1, 0, 0, 0) },
       uStarInfo: { value: new THREE.Vector4(0.65, 0.42, 0, 0) },
+      uCam: { value: new THREE.Vector4(0.5, 0.5, 1, 0) },
     };
     this.comp = { uniforms: this.uniforms };
     this._modeScenes = new Map();
@@ -354,115 +355,147 @@ export class Engine {
   }
 
   /**
-   * 4-beat poetic Almond Blossom -> Starry Village (Type A):
-   *   Beat 1 (0.00-0.30): All painted blossoms detach & stream swiftly off right while camera zooms into 1 solo hero blossom.
-   *   Beat 2 (0.30-0.52): Companion petals are gone; backdrop transitions cleanly into a deep Van Gogh blue night canvas.
-   *   Beat 3 (0.50-0.75): Solo blossom swoops 1 full graceful loop across the blue sky with a glowing stardust ribbon.
-   *   Beat 4 (0.72-1.00): Solo blossom dives into the star position, ignites into a star, and paints/reveals Starry Village outward from itself.
+   * 5-beat World-Space Panoramic Journey (Almond Blossom -> Open Van Gogh Sky -> Starry Village):
+   *   Beat 1 (0.00-0.18): Flock of 74 small real painted petals detaches from Almond Blossom branches.
+   *   Beat 2 (0.16-0.48): Camera physically pans right past Almond Blossom's edge (Almond scrolls 100% off left!)
+   *                       chasing the entire flock through a generated Van Gogh impasto sky (day -> twilight -> deep blue).
+   *   Beat 3 (0.46-0.63): Once completely outside the painting, camera zooms onto 1 small hero petal while the
+   *                       other petals in the flock blur out (DOF mipmap bokeh) and fade away.
+   *   Beat 4 (0.63-0.80): Solo small petal swoops 1 full 360° loop on the deep blue sky leaving a stardust ribbon.
+   *   Beat 5 (0.78-1.00): Petal dives into the star spot, ignites into a star, and paints Starry Village outward 360°.
    */
   updateAlmond(t) {
     const u = this.comp.uniforms;
     const covA0 = coverOf(ALMOND_ASP, this.aspect, chain[chain.length - 1].focal);
     const covB1 = coverOf(FINALE_ASP, this.aspect, finale.focal);
 
-    // Beat 1-2: Camera zooms into the hero blossom on Almond Blossom and pans rightward
-    const zA = ease(Math.min(1, t / 0.48));
-    const zoomA = 1 - 0.30 * zA;
-    const sxA = covA0.z * zoomA, syA = covA0.w * zoomA;
-    const oxA = Math.min(1 - sxA, Math.max(0, covA0.x + (ALMOND_HERO.cx - (covA0.x + covA0.z * 0.5)) * 0.35 * zA + 0.12 * zA));
-    const oyA = Math.min(1 - syA, Math.max(0, covA0.y + (ALMOND_HERO.cy - (covA0.y + covA0.w * 0.5)) * 0.35 * zA));
-    u.uCoverA.value.set(oxA, oyA, sxA, syA);
+    // Keep Almond Blossom cover fixed in world space [0..1]x[0..1] so panning uCam slides the painting naturally off left
+    u.uCoverA.value.copy(covA0);
 
-    // Beat 4: Starry Village settles softly from a gentle zoom around the awakened star into full framing
-    const sB = ease(Math.min(1, Math.max(0, (t - 0.72) / 0.28)));
-    const zoomB = 1 - 0.06 * (1 - sB);
+    // Starry Village settles gently into full framing during Beat 5
+    const sB = ease(Math.min(1, Math.max(0, (t - 0.77) / 0.23)));
+    const zoomB = 1 - 0.05 * (1 - sB);
     const sxB = covB1.z * zoomB, syB = covB1.w * zoomB;
     const oxB = Math.min(1 - sxB, Math.max(0, covB1.x + (covB1.z - sxB) * 0.65));
     const oyB = Math.min(1 - syB, Math.max(0, covB1.y + (covB1.w - syB) * 0.5));
     u.uCoverB.value.set(oxB, oyB, sxB, syB);
 
-    // Exact screen coordinates: hero branch origin -> target glowing spiral star (0.654, 0.504) in Starry Village
-    const sx0 = (ALMOND_HERO.cx - covA0.x) / covA0.z;
-    const sy0 = (ALMOND_HERO.cy - covA0.y) / covA0.w;
+    // World origin of the small hero petal inside Almond Blossom [0..1]x[0..1]
+    const wx0 = (ALMOND_HERO.cx - covA0.x) / covA0.z;
+    const wy0 = (ALMOND_HERO.cy - covA0.y) / covA0.w;
+    // Target glowing spiral star (0.654, 0.504) on screen in Starry Village
     const sx1 = (0.654 - covB1.x) / covB1.z;
     const sy1 = (0.504 - covB1.y) / covB1.w;
 
-    // Smooth continuous path function for the hero blossom (used both for hero position & its glowing loop trail!)
-    const heroPosAt = tau => {
-      const f1 = ease(Math.min(1, Math.max(0, (tau - 0.02) / 0.46)));      // Beat 1-2: branch -> center-sky
-      const f2 = ease(Math.min(1, Math.max(0, (tau - 0.48) / 0.26)));      // Beat 3: center-sky -> star landing
-      const midX = 0.46, midY = 0.50;
-      let x = sx0 + (midX - sx0) * f1 + (sx1 - midX) * f2;
-      let y = sy0 + (midY - sy0) * f1 + (sy1 - midY) * f2;
-      // Gentle gravity dip right after detaching from the branch
-      y -= 0.08 * Math.sin(Math.PI * Math.min(1, f1 * 1.35)) * (1 - f1);
-      // Beat 3 graceful 360° swooping loop right on the deep blue night canvas
-      const loopU = Math.min(1, Math.max(0, (tau - 0.46) / 0.28));
+    // World-space camera panning continuously from Almond Blossom (camX=0.5) -> past right edge (camX>1.5) -> deep night sky (camX=3.0)
+    const panProgress = ease(Math.min(1, Math.max(0, (t - 0.04) / 0.64)));
+    const camX = 0.5 + 2.55 * panProgress;
+    // Beat 3: Zoom onto the small hero petal ONLY AFTER the flock has left Almond Blossom (t = 0.45..0.63), then ease back for Beat 4-5
+    const zoomIn = smooth(0.44, 0.58, t) * (1 - smooth(0.64, 0.78, t));
+    const camZoom = 1 - 0.30 * zoomIn;
+
+    // Continuous world-space flight of the small hero petal (stays gracefully centered inside the flock!)
+    const heroScreenAt = tau => {
+      const pp = ease(Math.min(1, Math.max(0, (tau - 0.04) / 0.64)));
+      const cX = 0.5 + 2.55 * pp;
+      const zIn = smooth(0.44, 0.58, tau) * (1 - smooth(0.64, 0.78, tau));
+      const cZ = 1 - 0.30 * zIn;
+
+      // Sync hero world travel with camera pan so the hero stays gracefully centered inside the flock (screenX ~ 0.32..0.58)
+      const wX = wx0 + (3.04 - wx0) * pp + 0.08 * Math.sin(Math.PI * pp);
+      const wY = wy0
+        - 0.065 * Math.sin(Math.PI * Math.min(1, pp * 1.4)) * (1 - pp)
+        + 0.05 * Math.sin(pp * Math.PI * 3.0) * Math.sin(Math.PI * pp)
+        + (0.52 - wy0) * smooth(0.18, 0.55, tau);
+
+      // Project into camera screen space during Beat 1-3
+      let sx = 0.5 + (wX - cX) / cZ;
+      let sy = 0.5 + (wY - 0.5) / cZ;
+
+      // Beat 4 (0.61..0.80): Smoothly guide from deep-sky center into 1 full 360° loop landing directly on the target star (sx1, sy1)
+      const b4 = ease(Math.min(1, Math.max(0, (tau - 0.61) / 0.19)));
+      sx = sx + (sx1 - sx) * b4;
+      sy = sy + (sy1 - sy) * b4;
+      const loopU = Math.min(1, Math.max(0, (tau - 0.60) / 0.21));
       if (loopU > 0 && loopU < 1) {
         const lu = ease(loopU);
         const envL = Math.sin(Math.PI * lu);
         const ang = -Math.PI * 0.55 + lu * Math.PI * 2.0;
-        x += Math.cos(ang) * 0.145 * envL;
-        y += Math.sin(ang) * 0.195 * envL;
+        sx += Math.cos(ang) * 0.145 * envL;
+        sy += Math.sin(ang) * 0.195 * envL;
       }
-      return [x, y];
+      return [sx, sy];
     };
 
-    const [hx, hy] = heroPosAt(t);
+    const [hx, hy] = heroScreenAt(t);
     const sc0 = 1 / covA0.w;
-    // Zoom boldly into the solo hero blossom in Beat 1-2, keep it iconic in Beat 3, then contract into star core in Beat 4
-    const zoomSolo = smooth(0.06, 0.34, t);
-    const starMorph = smooth(0.70, 0.84, t);
-    const hsc = sc0 * (1 + 1.25 * zoomSolo * (1 - 0.22 * smooth(0.46, 0.70, t))) * (1 - 0.65 * starMorph);
-    const hRot = (0.35 * Math.sin(t * 7.0) + ease(Math.min(1, t / 0.78)) * 3.8) * smooth(0.01, 0.14, t);
-    const flutterX = 1 - 0.32 * (0.5 - 0.5 * Math.cos(t * 14.0)) * smooth(0.04, 0.20, t) * (1 - starMorph);
-    const glowAmt = smooth(0.32, 0.72, t) * (1 - smooth(0.90, 1.0, t));
-    const hAlpha = 1 - smooth(0.94, 1.0, t);
+    // Stay delicate & small inside the flock (Beat 1-2), zoom gracefully to crisp solo focus in Beat 3, then shrink into star core in Beat 5
+    const soloZoom = smooth(0.44, 0.58, t);
+    const starMorph = smooth(0.76, 0.88, t);
+    const hsc = (sc0 / camZoom) * (1 + 0.78 * soloZoom) * (1 - 0.65 * starMorph);
+    const hRot = (0.45 * Math.sin(t * 9.0) + ease(Math.min(1, t / 0.82)) * 4.6) * smooth(0.01, 0.12, t);
+    const flutterX = 1 - 0.36 * (0.5 - 0.5 * Math.cos(t * 16.0)) * smooth(0.03, 0.16, t) * (1 - starMorph);
+    const glowAmt = smooth(0.54, 0.78, t) * (1 - smooth(0.92, 1.0, t));
+    const hAlpha = 1 - smooth(0.95, 1.0, t);
 
     u.uHeroCur.value.set(hx, hy, hsc, hRot);
     u.uHeroFx.value.set(flutterX, starMorph, glowAmt, hAlpha);
 
+    // Beat 3 companion petal DOF blur (0 while flying together -> 3.4 blurred bokeh as camera locks onto hero!) & fade
+    const blurLod = smooth(0.46, 0.62, t) * 3.4;
+    const compFade = 1 - smooth(0.50, 0.635, t);
+    u.uCam.value.set(camX, 0.5, camZoom, blurLod);
+
     const uCrows = u.uCrows.value, uPos = u.uCrowPos.value;
-    if (t < 0.31) {
-      // Beat 1: Companion blossoms detach immediately and stream swiftly off the right edge of the painting
+    if (t < 0.64) {
+      // Beat 1-3: Entire flock of 73 small petals flies TOGETHER out of Almond Blossom across the open sky,
+      //           then blurs out & drifts apart in depth when camera zooms onto the solo hero petal!
       let n = 0;
-      const curSc = 1 / syA;
+      const baseSc = sc0 / camZoom;
+      const scatter = smooth(0.46, 0.64, t);
       for (let i = 0; i < ALMOND_PETALS.length; i++) {
         const p = ALMOND_PETALS[i];
-        const t0 = 0.005 + p.cx * 0.055 + p.h1 * 0.035;
-        const lt = Math.min(1, Math.max(0, (t - t0) / 0.24));
-        let px = (p.cx - oxA) / sxA;
-        let py = (p.cy - oyA) / syA;
-        let sc = curSc;
-        let rot = 0;
+        const pwx0 = (p.cx - covA0.x) / covA0.z;
+        const pwy0 = (p.cy - covA0.y) / covA0.w;
+        const t0 = 0.005 + p.cx * 0.05 + p.h1 * 0.04;
+        const lt = Math.min(1, Math.max(0, (t - t0) / 0.62));
+        let pwx = pwx0, pwy = pwy0;
+        let sc = baseSc, rot = 0;
         if (lt > 0) {
-          const depth = 0.7 + p.h2 * 0.9;
-          const gust = Math.pow(lt, 1.28);
-          px += (1.10 + 0.85 * depth) * gust;
-          py += -(0.16 + 0.14 * p.h1) * Math.pow(lt, 1.1) + 0.035 * Math.sin(lt * 7 + p.h1 * 12);
-          sc = curSc * (1 + (depth - 0.85) * 0.35 * smooth(0, 0.4, lt));
-          rot = (p.h1 > 0.5 ? 1 : -1) * (2.2 + 2.6 * p.h2) * lt;
+          const depth = 0.75 + p.h2 * 0.65; // multi-layer depth parallax inside the flock
+          const fly = ease(Math.min(1, lt * 1.04));
+          // Flock travels ~2.55 screen-widths rightward right alongside the camera!
+          pwx = pwx0 + (2.42 + 0.55 * depth) * fly + (p.h1 - 0.5) * 0.35 * scatter;
+          pwy = pwy0
+            - (0.08 + 0.10 * p.h1) * Math.sin(Math.PI * Math.min(1, lt * 1.4)) * (1 - lt)
+            + 0.065 * Math.sin(lt * 9.5 + p.h1 * 14.0) * Math.sin(Math.PI * lt)
+            + (p.h2 - 0.5) * 0.42 * scatter;
+          sc = baseSc * (0.82 + 0.42 * depth * smooth(0, 0.25, lt)) * (1 + 0.35 * scatter * (depth - 0.9));
+          rot = (p.h1 > 0.5 ? 1 : -1) * (3.2 + 3.6 * p.h2) * lt + 0.5 * Math.sin(lt * 8 + p.h2 * 10);
         }
-        if (px < -0.18 || px > 1.18 || py < -0.18 || py > 1.18) continue;
+        // Project world-space flock petal into the moving/zooming camera
+        const sx = 0.5 + (pwx - camX) / camZoom;
+        const sy = 0.5 + (pwy - 0.5) / camZoom;
+        if (sx < -0.15 || sx > 1.15 || sy < -0.15 || sy > 1.15) continue;
         uCrows[n].set(p.cx, p.cy, p.hw, p.hh);
-        uPos[n].set(px, py, sc, rot);
+        uPos[n].set(sx, sy, sc, rot);
         n++;
       }
       u.uCrowN.value = n;
-      u.uStarInfo.value.set(sx1, sy1, 0, 0);
+      u.uStarInfo.value.set(sx1, sy1, 0, compFade);
     } else {
-      // Beat 2-4: Companion petals are completely gone; reuse uCrowPos for the hero's glowing stardust loop trail
+      // Beat 4-5: Companion flock is completely gone; reuse uCrowPos for the silky golden-blue loop trail
       u.uCrowN.value = 0;
-      const trailVis = smooth(0.36, 0.48, t) * (1 - smooth(0.76, 0.88, t));
+      const trailVis = smooth(0.64, 0.69, t) * (1 - smooth(0.81, 0.90, t));
       let tn = 0;
       if (trailVis > 0.01) {
-        const N = 18;
+        const N = 36;
         for (let i = 0; i < N; i++) {
           const frac = (i + 1) / N;
-          const tau = Math.max(0.02, t - frac * 0.14);
-          const [tx, ty] = heroPosAt(tau);
+          const tau = Math.max(0.58, t - frac * 0.14);
+          const [tx, ty] = heroScreenAt(tau);
           const alpha = (1 - frac) * (1 - frac) * trailVis;
-          const rad = (0.022 - 0.014 * frac) * (0.7 + 0.3 * smooth(0.48, 0.70, t));
+          const rad = (0.015 - 0.010 * frac);
           uPos[tn].set(tx, ty, alpha, rad);
           tn++;
         }

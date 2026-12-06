@@ -526,117 +526,194 @@ void main(){
   gl_FragColor = vec4(col * uDim, 1.0);
 }`,
 
-  // 8: 4-beat poetic Almond Blossom -> Starry Village (Type A):
-  //    Beat 1 (0.00-0.30): All painted blossoms detach & stream off right; camera zooms onto 1 solo hero blossom.
-  //    Beat 2 (0.30-0.52): Only the solo hero blossom remains; backdrop shifts from Almond into a deep blue night canvas.
-  //    Beat 3 (0.50-0.75): Hero blossom swoops a full graceful loop on the deep blue sky leaving a stardust trail.
-  //    Beat 4 (0.72-1.00): Hero dives into the blue sky, ignites into a star, and paints/illuminates Starry Village outward from itself.
+  // 8: 5-beat World-Space Panoramic Journey (Almond Blossom -> Open Van Gogh Sky -> Starry Village):
+  //    Beat 1 (0.00-0.18): Flock of 74 small painted petals detaches from Almond Blossom branches & drifts right.
+  //    Beat 2 (0.16-0.48): Camera physically pans right past the edge of Almond Blossom into a generated
+  //                        Van Gogh impasto sky (turquoise day -> golden-violet twilight -> cobalt night)
+  //                        tracking the whole flock completely outside the painting.
+  //    Beat 3 (0.46-0.63): Once outside the painting, camera zooms onto 1 small hero petal while the
+  //                        remaining flock blurs out (DOF mipmap bokeh) and fades away.
+  //    Beat 4 (0.63-0.80): Solo small petal swoops 1 full 360° loop on the deep blue sky with a stardust ribbon.
+  //    Beat 5 (0.78-1.00): Petal dives into the blue sky, ignites into a star, and paints Starry Village outward 360°.
   8: /* glsl */ `${commonHeader}
 uniform sampler2D uFly;
 uniform float uFlyOn;
-uniform vec4 uCrows[92];      // Beat 1: companion blossoms (cx,cy,hw,hh) | Beat 3: unused
-uniform vec4 uCrowPos[92];    // Beat 1: companion screen(x,y,sc,rot)     | Beat 3: trail points (x,y,alpha,size)
+uniform vec4 uCrows[92];      // Beat 1-3: companion small petals (cx,cy,hw,hh)
+uniform vec4 uCrowPos[92];    // Beat 1-3: screen(x,y,sc,rot) | Beat 4: trail points (x,y,alpha,width)
 uniform float uCrowN, uCrowAsp;
-uniform vec4 uHeroSrc;        // hero blossom in almond UV: cx, cy, hw, hh
-uniform vec4 uHeroCur;        // hero blossom on screen: x, y, scale, rot
+uniform vec4 uHeroSrc;        // small hero petal in almond UV: cx, cy, hw, hh
+uniform vec4 uHeroCur;        // small hero petal on screen: x, y, scale, rot
 uniform vec4 uHeroFx;         // x: flutterScaleX, y: starMorph (0..1), z: glowAmt, w: alpha
-uniform vec4 uStarInfo;       // xy: target star screen pos, z: trailCount, w: unused
+uniform vec4 uStarInfo;       // xy: target star screen pos, z: trailCount, w: companionFade
+uniform vec4 uCam;            // xy: world camera center (wx, wy), z: camZoom, w: companionBlurLod
 ${noise}${hashes}${finaleAnimChunk}
+
+// Procedurally painted Van Gogh open-sky panorama extending seamlessly right of Almond Blossom (wx >= 1.0)
+// Travels smoothly across space: spring turquoise (wx=1.0) -> golden-violet twilight (wx=1.85) -> deep starry cobalt (wx>=2.45)
+vec3 journeySky(vec2 w, float asp){
+  // Two parallax sky layers in world space (domain-warped fbm — authentic oil clouds & impasto dabs, zero ring artifacts!)
+  vec2 pFar = vec2(w.x * asp * 0.68, w.y);
+  vec2 pMid = vec2(w.x * asp * 1.12, w.y);
+
+  // Soft domain warp for organic wind-swept Van Gogh sky currents
+  vec2 warp = vec2(
+    snoise(pFar * vec2(0.85, 1.45) + vec2(1.3, 2.7)),
+    snoise(pFar * vec2(0.95, 1.35) + vec2(5.8, -1.4))
+  );
+  vec2 qFar = pFar + warp * 0.24;
+  vec2 qMid = pMid + warp * 0.16;
+
+  // Painterly cloud banks & broken horizontal-curved impasto brushwork (matches Almond Blossom & Starry Night!)
+  float cloud = fbm(qFar * vec2(1.15, 1.85) + vec2(0.4, -0.3)) * 0.5 + 0.5;
+  float band  = fbm(qMid * vec2(0.9, 3.2) + vec2(2.1, 0.7)) * 0.5 + 0.5;
+  // Short overlapping Van Gogh oil-paint brush dabs (stretched horizontally along wind, broken along X)
+  float dab1 = snoise(vec2(qMid.x * 4.2 + warp.y * 1.2, qMid.y * 18.0 + warp.x * 2.2)) * 0.5 + 0.5;
+  float dab2 = snoise(vec2(qMid.x * 8.5 - warp.x * 1.4, qMid.y * 34.0 - warp.y * 2.5) + 7.1) * 0.5 + 0.5;
+  float impasto = mix(dab1, dab2, 0.42);
+  float wisp = smoothstep(0.38, 0.84, cloud * 0.65 + band * 0.35);
+
+  // Palette progression strictly driven by WORLD X distance traveled outside Almond Blossom!
+  float toDusk  = smoothstep(1.16, 1.90, w.x);
+  float toNight = smoothstep(1.85, 2.55, w.x);
+
+  // Exact turquoise-teal right-edge sky color of Almond Blossom (0.437, 0.616, 0.643)
+  vec3 dayBase   = vec3(0.437, 0.616, 0.643);
+  vec3 dayCloud  = vec3(0.665, 0.785, 0.765);
+  vec3 duskBase  = vec3(0.185, 0.305, 0.535);
+  vec3 duskWarm  = vec3(0.790, 0.585, 0.445);
+  vec3 duskViol  = vec3(0.310, 0.295, 0.545);
+  vec3 nightDeep = vec3(0.026, 0.068, 0.205);
+  vec3 nightSwrl = vec3(0.078, 0.182, 0.425);
+
+  vec3 dayCol = mix(dayBase, dayCloud, wisp * 0.42);
+  dayCol *= 0.93 + 0.14 * impasto;
+
+  vec3 duskCol = mix(duskBase, duskViol, smoothstep(0.28, 0.88, w.y));
+  duskCol = mix(duskCol, duskWarm, smoothstep(0.34, 0.82, cloud * 0.6 + dab1 * 0.4) * smoothstep(0.88, 0.10, w.y) * 0.68);
+  duskCol *= 0.90 + 0.20 * impasto;
+
+  vec3 nightCol = mix(nightDeep, nightSwrl, smoothstep(0.26, 0.84, cloud * 0.55 + band * 0.45));
+  nightCol *= 0.88 + 0.24 * impasto;
+
+  vec3 sky = mix(dayCol, duskCol, toDusk);
+  sky = mix(sky, nightCol, toNight);
+
+  // Faint early stars twinkling as the flock enters the deep blue night sky (wx > 2.15)
+  if (toNight > 0.25) {
+    vec2 sg = pFar * 10.5;
+    vec2 sc = floor(sg), sl = fract(sg) - 0.5;
+    vec2 sh = hash22(sc + 19.3);
+    if (sh.x < 0.15) {
+      sl -= (sh - 0.5) * 0.55;
+      float sd = length(sl);
+      float st = exp(-sd * sd / 0.0045) * smoothstep(0.25, 0.95, toNight) * (0.65 + 0.35 * sin(uTime * 2.0 + sh.y * 25.0));
+      sky += vec3(0.95, 0.92, 0.76) * st * 0.52;
+    }
+  }
+  return sky;
+}
+
 void main(){
   float asp = uRes.x / uRes.y;
   vec2 uv = stirUv(vUv, asp);
   float t = clamp(uT, 0.0, 1.0);
   vec2 p = uv * vec2(asp, 1.0);
 
-  // ---- Beat 1 backdrop: Almond Blossom (with detached petals smoothly replaced by bare branches)
-  vec2 pa = clamp(coverUv(uCoverA, uv), vec2(0.001), vec2(0.999));
-  vec3 colA = texture2D(uTexA, pa).rgb;
-  if (uFlyOn > 0.5) {
-    vec4 fl = texture2D(uFly, pa);
-    float vacate = smoothstep(0.0, 0.045, t - pa.x * 0.06);
-    colA = mix(colA, fl.rgb, fl.a * vacate);
+  // Map screen pixel to continuous WORLD coordinates via panning/zooming camera uCam
+  vec2 w = uCam.xy + (uv - 0.5) * uCam.z;
+
+  // ---- Seamless world backdrop:
+  //      wx < 1.0: pure Almond Blossom (slides completely off the left edge as camera pans right!)
+  //      wx >= 1.0: generated Van Gogh impasto open sky journey (turquoise -> twilight -> deep blue night)
+  vec3 col;
+  float edgeNoise = snoise(vec2(w.y * 5.5, 1.7)) * 0.025;
+  float inSky = smoothstep(0.92, 1.01, w.x + edgeNoise);
+
+  vec3 skyCol = inSky > 0.001 ? journeySky(w, asp) : vec3(0.0);
+  if (inSky < 0.999) {
+    // Inside Almond Blossom: keep original pure daylight painting (ZERO artificial blue tint over it!)
+    vec2 pa = clamp(coverUv(uCoverA, clamp(w, vec2(0.001), vec2(0.999))), vec2(0.001), vec2(0.999));
+    vec3 colA = texture2D(uTexA, pa).rgb;
+    if (uFlyOn > 0.5) {
+      vec4 fl = texture2D(uFly, pa);
+      float vacate = smoothstep(0.0, 0.04, t - pa.x * 0.05);
+      colA = mix(colA, fl.rgb, fl.a * vacate);
+    }
+    col = mix(colA, skyCol, inSky);
+  } else {
+    col = skyCol;
   }
-  // Subtle dreamy bokeh/softening on the background tree as camera zooms in close on the solo blossom
-  float bgBlur = smoothstep(0.10, 0.34, t) * (1.0 - smoothstep(0.46, 0.58, t));
-  if (bgBlur > 0.01) {
-    colA = mix(colA, textureLod(uTexA, pa, 2.2 * bgBlur).rgb, bgBlur * 0.45);
+
+  // Subtle cobalt glow cradling the solo petal once it enters the deep blue night sky
+  if (t > 0.52) {
+    vec2 dHero = (uv - uHeroCur.xy) * vec2(asp, 1.0);
+    col += vec3(0.07, 0.16, 0.36) * exp(-dot(dHero, dHero) / 0.15) * smoothstep(0.52, 0.68, t) * (1.0 - smoothstep(0.86, 0.98, t));
   }
 
-  // ---- Beat 2-3 backdrop: Rich Van Gogh deep-blue night canvas ("tranh nền xanh")
-  float cn = snoise(p * 2.2 + vec2(t * 0.6, -t * 0.3)) * 0.5 + 0.5;
-  float cn2 = snoise(p * 6.5 - vec2(t * 1.1, 0.4)) * 0.5 + 0.5;
-  vec3 deepNight = mix(vec3(0.028, 0.072, 0.21), vec3(0.068, 0.165, 0.39), cn * 0.72 + cn2 * 0.28);
-  // Subtle cobalt radial glow around the hero blossom / star origin on the blue canvas
-  vec2 dHero = (uv - uHeroCur.xy) * vec2(asp, 1.0);
-  deepNight += vec3(0.08, 0.18, 0.38) * exp(-dot(dHero, dHero) / 0.16) * smoothstep(0.32, 0.58, t) * (1.0 - smoothstep(0.84, 0.98, t));
-
-  // Transition 1 (only starts AFTER companion petals vanish around t = 0.28): Almond -> Deep Blue Canvas
-  float windN = snoise(vec2(uv.y * 3.0, t * 2.6)) * 0.08;
-  float toBlue = smoothstep(0.28, 0.54, t + (uv.x - 0.5) * 0.16 + windN);
-  vec3 col = mix(colA, deepNight, toBlue);
-
-  // ---- Beat 4 backdrop: Starry Village painted & illuminated outward FROM the hero's star!
-  if (t > 0.70) {
+  // ---- Beat 5 backdrop: Starry Village painted & illuminated 360° outward FROM the hero's star!
+  if (t > 0.76) {
     vec2 pb = clamp(coverUv(uCoverB, uv), vec2(0.001), vec2(0.999));
     vec3 colB = uKindB > 0.5 ? texture2D(uTexB, uv).rgb : anim(uTexB, pb, 1.0);
     vec2 ds = (uv - uStarInfo.xy) * vec2(asp, 1.0);
     float dist = length(ds);
-    // 360-degree seamless rotated coordinates (no atan branch-cut seam!)
-    float rotA = dist * 2.4 - t * 3.2;
+    float rotA = dist * 2.4 - t * 3.4;
     vec2 rds = mat2(cos(rotA), -sin(rotA), sin(rotA), cos(rotA)) * ds;
     float swirl = snoise(rds * 3.8 + vec2(1.7, -t * 1.2)) * 0.09
                 + snoise(rds * 8.2 - vec2(t * 1.8, 2.3)) * 0.04;
-    float p4 = smoothstep(0.71, 0.985, t);
-    float radius = p4 * 1.82;
+    float p5 = smoothstep(0.77, 0.988, t);
+    float radius = p5 * 1.84;
     float dEff = dist + swirl;
     float paintMask = smoothstep(radius + 0.16, radius - 0.20, dEff);
-    // Stars & warm village lights awaken slightly ahead of the main brushwork wave
     float starLead = smoothstep(radius + 0.36, radius - 0.04, dEff) * smoothstep(0.58, 0.90, lum(colB));
     float mask = max(paintMask, starLead * 0.85);
     mask = mix(mask, 1.0, smoothstep(0.96, 1.0, t));
 
     col = mix(col, colB, mask);
 
-    // Luminous golden-cobalt paint wave riding along the expanding radial rim
-    float rim = exp(-pow((dEff - radius) / 0.075, 2.0)) * smoothstep(0.71, 0.78, t) * (1.0 - smoothstep(0.92, 1.0, t));
+    float rim = exp(-pow((dEff - radius) / 0.075, 2.0)) * smoothstep(0.77, 0.83, t) * (1.0 - smoothstep(0.93, 1.0, t));
     float stroke = 0.55 + 0.45 * snoise(rds * 13.0 - vec2(t * 4.0, 0.0));
     col += mix(vec3(0.28, 0.58, 0.96), vec3(1.0, 0.88, 0.52), stroke) * rim * 0.48;
   }
 
-  // ---- Beat 1: Companion real painted blossoms streaming swiftly off the right edge (gone by t = 0.30)
-  if (uFlyOn > 0.5 && uCrowN > 0.5) {
-    float petFade = smoothstep(0.0, 0.025, t) * (1.0 - smoothstep(0.20, 0.30, t));
-    if (petFade > 0.01) {
-      for (int i = 0; i < 92; i++) {
-        if (float(i) >= uCrowN) break;
-        vec4 p4 = uCrowPos[i];
-        vec4 c = uCrows[i];
-        vec2 d = (uv - p4.xy) * vec2(asp, 1.0);
-        float sc = p4.z;
-        float rad = max(c.z * uCrowAsp, c.w) * sc * 1.15;
-        if (abs(d.x) > rad || abs(d.y) > rad) continue;
-        float ca = cos(p4.w), sa = sin(p4.w);
-        vec2 dr = mat2(ca, sa, -sa, ca) * d;
-        vec2 duv = vec2(dr.x / (uCrowAsp * sc), dr.y / sc);
-        if (abs(duv.x) > c.z || abs(duv.y) > c.w) continue;
-        float rawA = textureLod(uFly, c.xy + duv, 0.0).a;
-        float a = smoothstep(0.18, 0.80, rawA) * petFade;
-        if (a > 0.02) {
-          vec3 pc = textureLod(uTexA, c.xy + duv, 0.0).rgb;
-          col = mix(col, pc, a * 0.94);
-        }
+  // ---- Beat 1-3: Flock of 73 SMALL real painted petals flying out of Almond Blossom with the hero,
+  //                then softly blurring out (real GPU mipmap DOF bokeh!) & fading in Beat 3
+  float compFade = uStarInfo.w;
+  if (uFlyOn > 0.5 && uCrowN > 0.5 && compFade > 0.005) {
+    float blurLod = uCam.w;
+    // As petals fly into twilight/night sky, tint them gently with warm dusk -> cool starlight
+    float duskMix = smoothstep(1.3, 2.35, uCam.x);
+    vec3 petTint = mix(vec3(1.0), vec3(0.94, 0.92, 1.06), duskMix);
+    for (int i = 0; i < 92; i++) {
+      if (float(i) >= uCrowN) break;
+      vec4 p4 = uCrowPos[i];
+      vec4 c = uCrows[i];
+      vec2 d = (uv - p4.xy) * vec2(asp, 1.0);
+      float sc = p4.z;
+      float rad = max(c.z * uCrowAsp, c.w) * sc * (1.2 + 0.28 * blurLod);
+      if (abs(d.x) > rad || abs(d.y) > rad) continue;
+      float ca = cos(p4.w), sa = sin(p4.w);
+      vec2 dr = mat2(ca, sa, -sa, ca) * d;
+      vec2 duv = vec2(dr.x / (uCrowAsp * sc), dr.y / sc);
+      float lim = 1.0 + 0.22 * blurLod;
+      if (abs(duv.x) > c.z * lim || abs(duv.y) > c.w * lim) continue;
+      float ell = smoothstep(1.05, 0.65, length(duv / (c.zw * lim)));
+      float rawA = textureLod(uFly, c.xy + clamp(duv, -c.zw, c.zw), blurLod).a;
+      float a = smoothstep(0.14, 0.72, rawA) * ell * compFade;
+      if (a > 0.015) {
+        vec3 pc = textureLod(uTexA, c.xy + clamp(duv, -c.zw, c.zw), blurLod).rgb * petTint;
+        col = mix(col, pc, a * (0.95 - 0.25 * min(1.0, blurLod * 0.35)));
       }
     }
   }
 
-  // ---- Beat 2-3: Silky continuous golden-blue stardust ribbon trailing behind the looping solo blossom
+  // ---- Beat 4: Silky 36-segment continuous golden-blue stardust ribbon trailing behind the looping small petal
   float trailN = uStarInfo.z;
   if (trailN > 1.5) {
     float trailGlow = 0.0;
     vec2 aPt = uHeroCur.xy * vec2(asp, 1.0);
-    for (int i = 0; i < 18; i++) {
+    for (int i = 0; i < 36; i++) {
       if (float(i) >= trailN) break;
-      vec4 tp = uCrowPos[i];       // xy: screen pos, z: alpha, w: width
+      vec4 tp = uCrowPos[i];
       vec2 bPt = tp.xy * vec2(asp, 1.0);
       vec2 ab = bPt - aPt;
       float ab2 = dot(ab, ab);
@@ -653,7 +730,8 @@ void main(){
     col += mix(vec3(0.42, 0.72, 1.0), vec3(1.0, 0.91, 0.62), clamp(trailGlow * 1.15, 0.0, 1.0)) * trailGlow * sparkle * 0.72;
   }
 
-  // ---- SOLO HERO BLOSSOM: zoomed in close -> glides into blue night -> swoops 1 loop -> ignites into star
+  // ---- SMALL HERO PETAL: flies inside the flock out of the painting -> zoomed into sharp focus ->
+  //                        swoops 1 loop on the blue sky -> ignites into star & paints Starry Village!
   if (uFlyOn > 0.5 && uHeroFx.w > 0.005) {
     vec2 hd = (uv - uHeroCur.xy) * vec2(asp, 1.0);
     float hsc = uHeroCur.z;
@@ -662,33 +740,30 @@ void main(){
     float hAlpha = uHeroFx.w;
     float hDist = length(hd);
 
-    // Radiant golden-cream starlight bloom (grows during loop, peaks as it becomes the star & wakes the painting)
     if (glowAmt > 0.005 && hDist < 0.34) {
-      float halo = exp(-hDist * hDist / (0.0024 + 0.0065 * starMorph));
-      float core = exp(-hDist * hDist / (0.00018 + 0.00045 * starMorph));
+      float halo = exp(-hDist * hDist / (0.0020 + 0.0068 * starMorph));
+      float core = exp(-hDist * hDist / (0.00016 + 0.00046 * starMorph));
       float aR = uHeroCur.w * 0.35 + t * 2.2;
       vec2 sr = mat2(cos(aR), sin(aR), -sin(aR), cos(aR)) * hd;
       float rays = (exp(-abs(sr.x) * 85.0 - abs(sr.y) * 11.0) + exp(-abs(sr.y) * 85.0 - abs(sr.x) * 11.0)) * starMorph;
       col += vec3(1.0, 0.92, 0.66) * (halo * 0.68 + core * (0.9 + 0.75 * starMorph) + rays * 0.85) * glowAmt * hAlpha;
     }
 
-    // Real painted 5-petal Van Gogh blossom (sharp 2560px texture, gentle 3D wind tilt)
-    float hRad = max(uHeroSrc.z * uCrowAsp, uHeroSrc.w) * hsc * 1.25;
+    float hRad = max(uHeroSrc.z * uCrowAsp, uHeroSrc.w) * hsc * 1.3;
     if (hDist < hRad && starMorph < 0.98) {
       float ch = cos(uHeroCur.w), sh = sin(uHeroCur.w);
       vec2 hr = mat2(ch, sh, -sh, ch) * hd;
-      hr.x /= max(0.48, uHeroFx.x);
+      hr.x /= max(0.46, uHeroFx.x);
       vec2 huv = vec2(hr.x / (uCrowAsp * hsc), hr.y / hsc);
       if (abs(huv.x) <= uHeroSrc.z && abs(huv.y) <= uHeroSrc.w) {
-        // clean elliptical crop trims any stray neighboring petal speck at the bounding-box corner
-        float ell = smoothstep(1.02, 0.72, length(huv / uHeroSrc.zw));
-        float paH = smoothstep(0.18, 0.76, textureLod(uFly, uHeroSrc.xy + huv, 0.0).a) * ell;
+        float ell = smoothstep(1.04, 0.68, length(huv / uHeroSrc.zw));
+        float paH = smoothstep(0.16, 0.74, textureLod(uFly, uHeroSrc.xy + huv, 0.0).a) * ell;
         if (paH > 0.02) {
           vec3 pCol = textureLod(uTexA, uHeroSrc.xy + huv, 0.0).rgb;
-          pCol = mix(pCol, vec3(1.0, 0.97, 0.82) * 1.3, starMorph * 0.90);
+          pCol = mix(pCol, vec3(1.0, 0.97, 0.82) * 1.32, starMorph * 0.90);
           float vis = paH * (1.0 - smoothstep(0.45, 0.96, starMorph)) * hAlpha;
           col = mix(col, pCol, vis);
-          col += vec3(1.0, 0.93, 0.70) * paH * glowAmt * 0.28 * hAlpha;
+          col += vec3(1.0, 0.93, 0.70) * paH * glowAmt * 0.30 * hAlpha;
         }
       }
     }
