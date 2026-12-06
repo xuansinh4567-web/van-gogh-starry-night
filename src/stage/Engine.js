@@ -2,10 +2,13 @@ import * as THREE from 'three';
 import { fullscreenVert, skyFrag, copyFrag, modeFrags } from './glsl.js';
 import { img, aspectOf, chain, finale, LEN } from '../data.js';
 import crowList from '../crows.json';
+import almondData from '../almond.json';
 
 const ZOOM = 1.035;
 const MAX_CROWS = 92;
 const CROW_ASP = aspectOf('crows');
+const ALMOND_ASP = aspectOf('almond');
+const FINALE_ASP = aspectOf(finale.key);
 const fract = x => x - Math.floor(x);
 function hash12(px, py) {
   let x = fract(px * 0.1031), y = fract(py * 0.1031), z = x;
@@ -16,6 +19,13 @@ function hash12(px, py) {
 const CROWS = crowList.slice(0, MAX_CROWS).map((c, i) => ({
   cx: c[0], cy: c[1], cz: c[2], cw: c[3], hi: hash12(i, 4.7),
   rx0: c[2] * 1.25 + 0.01, ry0: Math.max(c[3], c[2] * CROW_ASP * 0.9) * 1.25 + 0.02,
+}));
+const ALMOND_HERO = {
+  cx: almondData.hero[0], cy: almondData.hero[1], hw: almondData.hero[2], hh: almondData.hero[3],
+};
+const ALMOND_PETALS = almondData.petals.slice(0, MAX_CROWS).map((p, i) => ({
+  cx: p[0], cy: p[1], hw: p[2], hh: p[3],
+  h1: hash12(i + 1.3, 9.1), h2: hash12(i + 7.7, 3.3),
 }));
 
 /** Cover-fit an image into the screen keeping a focal point in view → uv transform (ox, oy, sx, sy), GL y-up. */
@@ -119,6 +129,9 @@ export class Engine {
       uCrows: { value: Array.from({ length: MAX_CROWS }, () => new THREE.Vector4()) },
       uCrowPos: { value: Array.from({ length: MAX_CROWS }, () => new THREE.Vector4()) },
       uCrowN: { value: 0 }, uCrowAsp: { value: CROW_ASP },
+      uHeroSrc: { value: new THREE.Vector4(ALMOND_HERO.cx, ALMOND_HERO.cy, ALMOND_HERO.hw, ALMOND_HERO.hh) },
+      uHeroCur: { value: new THREE.Vector4() },
+      uHeroFx: { value: new THREE.Vector4(1, 0, 0, 0) },
     };
     this.comp = { uniforms: this.uniforms };
     this._modeScenes = new Map();
@@ -158,7 +171,8 @@ export class Engine {
   loadTexture(key) {
     if (this.textures.has(key)) return Promise.resolve(this.textures.get(key));
     if (this.loading.has(key)) return this.loading.get(key);
-    const size = this.mobile && key !== 'crows-fly' ? 'md' : 'hd';
+    const hdOnly = key === 'crows-fly' || key === 'almond-fly';
+    const size = this.mobile && !hdOnly ? 'md' : 'hd';
     const url = img(key, size);
     const p = new Promise(resolve => {
       const image = new Image();
@@ -204,7 +218,7 @@ export class Engine {
   manage(ci) {
     const behind = 1, ahead = this.mobile ? 1 : 2;
     const keep = new Set(chain.filter((_, i) => i >= ci - behind && i <= ci + ahead).map(s => s.key));
-    if (ci >= chain.length - 2) keep.add(finale.key);
+    if (ci >= chain.length - 2) { keep.add(finale.key); keep.add('almond-fly'); }
     const crowIdx = chain.findIndex(s => s.key === 'crows');
     if (ci >= crowIdx - 1 && ci <= crowIdx + 1) keep.add('crows-fly');
     this._keep = keep;
@@ -338,6 +352,86 @@ export class Engine {
     u.uCrowN.value = n;
   }
 
+  /**
+   * Compute Almond Blossom -> Starry Village (Type A) camera pan, detached petals, and hero blossom tracking.
+   * All blossoms start at their exact pixel locations on Almond Blossom; camera tracks 1 hero blossom
+   * left -> right on the wind as day pans into starry night, then the hero blooms into a star in the finale.
+   */
+  updateAlmond(t) {
+    const u = this.comp.uniforms;
+    const covA0 = coverOf(ALMOND_ASP, this.aspect, chain[chain.length - 1].focal);
+    const covB1 = coverOf(FINALE_ASP, this.aspect, finale.focal);
+    const e = ease(t);
+    const zoom = 1 - 0.14 * Math.sin(Math.PI * t);
+
+    // Camera pans left -> right following the wind-blown hero blossom:
+    // Almond Blossom (A) glides to the left; Starry Village (B) glides in smoothly from the right
+    const sxA = covA0.z * zoom, syA = covA0.w * zoom;
+    const oxA = Math.min(1 - sxA, Math.max(0, covA0.x + (covA0.z - sxA) * 0.5 + 0.16 * e));
+    const oyA = Math.min(1 - syA, Math.max(0, covA0.y + (covA0.w - syA) * 0.5 - 0.04 * Math.sin(Math.PI * t)));
+    u.uCoverA.value.set(oxA, oyA, sxA, syA);
+
+    const sxB = covB1.z * zoom, syB = covB1.w * zoom;
+    const oxB = Math.min(1 - sxB, Math.max(0, covB1.x + (covB1.z - sxB) * 0.5 - 0.14 * (1 - e)));
+    const oyB = Math.min(1 - syB, Math.max(0, covB1.y + (covB1.w - syB) * 0.5 + 0.03 * Math.sin(Math.PI * t)));
+    u.uCoverB.value.set(oxB, oyB, sxB, syB);
+
+    // Hero blossom: lifts off its exact branch spot on the left, dips gently, rides wind left -> right,
+    // and lands right on the bright swirling star at (0.654, 0.504) in Starry Village
+    const sx0 = (ALMOND_HERO.cx - covA0.x) / covA0.z;
+    const sy0 = (ALMOND_HERO.cy - covA0.y) / covA0.w;
+    const sx1 = (0.654 - covB1.x) / covB1.z;
+    const sy1 = (0.504 - covB1.y) / covB1.w;
+
+    const flight = ease(Math.min(1, Math.max(0, (t - 0.02) / 0.86)));
+    const hx = sx0 + (sx1 - sx0) * flight;
+    const dip = -0.105 * Math.sin(Math.PI * Math.min(1, flight * 1.4)) * (1 - flight);
+    const wave = 0.055 * Math.sin(flight * Math.PI * 2.1) * Math.sin(Math.PI * flight);
+    const hy = sy0 + (sy1 - sy0) * flight + dip + wave;
+
+    const sc0 = 1 / covA0.w;
+    const closeup = Math.sin(Math.PI * Math.min(1, flight * 1.05));
+    const starMorph = smooth(0.70, 0.94, t);
+    const hsc = sc0 * (1 + 0.72 * closeup) * (1 - 0.45 * starMorph);
+    const hRot = (0.38 * Math.sin(flight * 5.0) + flight * 1.9) * smooth(0.01, 0.15, t);
+    const flutterX = 1 - 0.34 * (0.5 - 0.5 * Math.cos(flight * 7.8)) * smooth(0.04, 0.20, t) * (1 - starMorph);
+    const glowAmt = smooth(0.42, 0.84, t) * (1 - smooth(0.93, 1.0, t));
+    const hAlpha = 1 - smooth(0.95, 1.0, t);
+
+    u.uHeroCur.value.set(hx, hy, hsc, hRot);
+    u.uHeroFx.value.set(flutterX, starMorph, glowAmt, hAlpha);
+
+    // Companion real painted blossoms detaching from the branches & drifting left -> right with parallax
+    const uCrows = u.uCrows.value, uPos = u.uCrowPos.value;
+    let n = 0;
+    const curSc = 1 / syA;
+    for (let i = 0; i < ALMOND_PETALS.length; i++) {
+      const p = ALMOND_PETALS[i];
+      const t0 = 0.01 + p.cx * 0.09 + p.h1 * 0.06;
+      const lt = Math.min(1, Math.max(0, (t - t0) / 0.78));
+      // exact starting position on the moving Almond Blossom canvas
+      let px = (p.cx - oxA) / sxA;
+      let py = (p.cy - oyA) / syA;
+      let sc = curSc;
+      let rot = 0;
+      if (lt > 0) {
+        const depth = 0.65 + p.h2 * 0.85; // parallax layer: far (0.65) .. close foreground (1.50)
+        const fall = Math.pow(lt, 1.15);
+        const gust = Math.pow(lt, 1.32);
+        // drift rightward with the wind, fall softly downward, bob in the breeze
+        px += (0.48 + 0.55 * depth) * gust;
+        py += -(0.18 + 0.14 * p.h1) * fall + 0.045 * Math.sin(lt * 7.5 + p.h1 * 12) * Math.sin(Math.PI * lt);
+        sc = curSc * (1 + (depth - 0.85) * 0.42 * smooth(0, 0.35, lt));
+        rot = (p.h1 > 0.5 ? 1 : -1) * (1.8 + 2.4 * p.h2) * lt + 0.4 * Math.sin(lt * 6 + p.h2 * 9);
+      }
+      if (px < -0.18 || px > 1.18 || py < -0.18 || py > 1.18) continue;
+      uCrows[n].set(p.cx, p.cy, p.hw, p.hh);
+      uPos[n].set(px, py, sc, rot);
+      n++;
+    }
+    u.uCrowN.value = n;
+  }
+
   // ---------------- frame ----------------
   render() {
     if (this.hidden) return;
@@ -410,17 +504,26 @@ export class Engine {
         if (seg.type === 'crows') {             // the painted crows fly out too, when their layer is ready
           const fly = this.textures.get('crows-fly');
           const flyOn = fly && chain[seg.i].key === 'crows' ? 1 : 0;
+          u.uCrowAsp.value = CROW_ASP;
           u.uFly.value = fly || this.blank; u.uFlyOn.value = flyOn;
           if (flyOn) this.updateCrows(t);
         }
         if (seg.type !== 'match') { mode = { ink: 5, wind: 6, crows: 7 }[seg.type]; break; }
         this.matchCut(seg.i, t); mode = 4; break;
       }
-      case 'exit':
+      case 'exit': {
         needSky = this.setSource('A', chain[seg.i]);
         needSky = this.setSource('B', finale) || needSky;
-        mode = this.reduced ? 3 : u.uKindB.value === 0 ? 8 : 1; u.uSweep.value = 0;
-        heavy = true; break;   // blossoms drift up into stars
+        if (this.reduced || u.uKindA.value !== 0 || u.uKindB.value !== 0) {
+          mode = this.reduced ? 3 : 1; u.uSweep.value = 0; heavy = mode !== 3; break;
+        }
+        const fly = this.textures.get('almond-fly');
+        const flyOn = fly ? 1 : 0;
+        u.uCrowAsp.value = ALMOND_ASP;
+        u.uFly.value = fly || this.blank; u.uFlyOn.value = flyOn;
+        this.updateAlmond(t);
+        mode = 8; heavy = this.mobile; break;
+      }
     }
     u.uMode.value = mode;
     if (gal !== this._gal) { this._gal = gal; this.gallery.canvas.style.opacity = gal; this.gallery.canvas.style.visibility = gal > 0 ? 'visible' : 'hidden'; }

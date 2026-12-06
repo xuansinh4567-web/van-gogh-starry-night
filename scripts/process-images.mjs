@@ -28,8 +28,13 @@ const jobs = {
   // atmosphere images supplied by the user (not by Van Gogh)
   dreamnight: ['image/8804225.jpg'],
   swirlsky: ['image/9450704.png'],
-  // closing scene: Starry Night fan art (by slimshadywallpaper on DeviantArt; keep the credit) — small source, upscaled 2×
-  finale: ['image/hinh-nen-van-gogh-42.jpg', s => s.resize(2400, null, { kernel: 'lanczos3' }).sharpen({ sigma: 0.7 })],
+  // closing scene: Starry Night fan art (by slimshadywallpaper on DeviantArt; keep the credit) — 2-stage crisp upscale
+  finale: ['image/hinh-nen-van-gogh-42.jpg', s => s
+    .resize(1800, null, { kernel: 'lanczos3' })
+    .sharpen({ sigma: 0.9, m1: 1.2, m2: 2.2 })
+    .resize(2560, null, { kernel: 'lanczos3' })
+    .sharpen({ sigma: 0.65, m1: 1.0, m2: 1.8 })
+  ],
 };
 
 const sizes = { hd: 2560, md: 1600, sm: 720 };
@@ -50,7 +55,7 @@ for (const [key, [src, tf]] of Object.entries(jobs)) {
     await sharp(buf)
       .resize(Math.round(meta.width * scale), Math.round(meta.height * scale), { kernel: 'lanczos3' })
       .sharpen({ sigma: scale < 0.5 ? 0.6 : 0.3 })
-      .webp({ quality: tag === 'sm' ? 78 : 88, smartSubsample: true, effort: 5 })
+      .webp({ quality: tag === 'sm' ? 80 : key === 'finale' ? 94 : 88, smartSubsample: true, effort: 5 })
       .toFile(`${OUT}/${key}-${tag}.webp`);
   }
   console.log('ok', key, meta.width + 'x' + meta.height);

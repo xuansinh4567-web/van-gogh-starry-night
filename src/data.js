@@ -127,4 +127,4 @@ export const chain = [
 /** the last painting: a modern homage (starry village), brought to life in the shader */
 export const finale = { key: 'finale', focal: [0.5, 0.42] };
 
-export const LEN = { paintIn: 1.1, walk: 5, approach: 2.6, hold: 0.85, droste: 1.4, tilt: 1.8, match: 1.7, ink: 1.4, wind: 1.4, crows: 2.0, brush: 1.2, exit: 1.6 };
+export const LEN = { paintIn: 1.1, walk: 5, approach: 2.6, hold: 0.85, droste: 1.4, tilt: 1.8, match: 1.7, ink: 1.4, wind: 1.4, crows: 2.0, brush: 1.2, exit: 2.2 };

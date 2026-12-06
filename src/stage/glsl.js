@@ -186,23 +186,33 @@ vec3 anim(sampler2D tex, vec2 p, float amt){
   float sky = skyMask(q);
   float water = smoothstep(0.785, 0.81, q.y) * smoothstep(0.99, 0.95, q.y) * smoothstep(0.2, 0.25, q.x) * smoothstep(0.66, 0.6, q.x);
   float rip = sin(q.y * 340.0 - uTime * 2.4 + snoise(q * vec2(5.0, 40.0) + uTime * 0.2) * 2.5);
-  p.x += water * rip * 0.0022 * amt;
+  p.x += water * rip * 0.0018 * amt;
+  // gentle crisp swirl flow (tight amplitude prevents double-exposure blur on fine brushwork)
   vec2 v = flowAt(q) * sky * amt;
-  float T = uTime * 0.16;
+  float T = uTime * 0.14;
   float ph0 = fract(T), ph1 = fract(T + 0.5);
-  vec2 o0 = v * (ph0 - 0.5) * 0.024, o1 = v * (ph1 - 0.5) * 0.024;
+  vec2 o0 = v * (ph0 - 0.5) * 0.0085, o1 = v * (ph1 - 0.5) * 0.0085;
   vec3 c = mix(texture2D(tex, p - vec2(o0.x, -o0.y)).rgb, texture2D(tex, p - vec2(o1.x, -o1.y)).rgb, abs(ph0 - 0.5) * 2.0);
-  vec3 g = textureLod(tex, p, 4.0).rgb;
+  // subtle contrast-adaptive micro-sharpen so the village & sky swirls look razor-crisp on HD screens
+  vec2 px = vec2(1.0 / 2560.0, 1.0 / 1440.0);
+  vec3 blur4 = 0.25 * (
+    texture2D(tex, p + vec2(px.x, 0.0)).rgb + texture2D(tex, p - vec2(px.x, 0.0)).rgb +
+    texture2D(tex, p + vec2(0.0, px.y)).rgb + texture2D(tex, p - vec2(0.0, px.y)).rgb
+  );
+  c = clamp(c + (c - blur4) * 0.32, 0.0, 1.0);
+  // crisp breathing starlight (tighter mip & higher threshold so clouds stay sharp)
+  vec3 g = textureLod(tex, p, 2.5).rgb;
   float tw = 0.5 + 0.5 * sin(uTime * 1.7 + snoise(q * 9.0) * 6.2832);
   float up = 1.0 - smoothstep(0.55, 0.75, q.y);
-  c += max(g - 0.5, 0.0) * (0.25 + 0.55 * tw) * up * amt;
-  c *= 1.0 + smoothstep(0.78, 0.96, lum(c)) * (tw - 0.4) * 0.14 * up * amt;
-  vec3 gw = textureLod(tex, p, 3.0).rgb;
-  float warm = smoothstep(0.05, 0.25, c.r - c.b) * step(0.5, q.y);
-  float warmH = smoothstep(0.05, 0.25, gw.r - gw.b) * step(0.5, q.y);
+  c += max(g - 0.62, 0.0) * (0.22 + 0.45 * tw) * up * amt;
+  c *= 1.0 + smoothstep(0.80, 0.96, lum(c)) * (tw - 0.4) * 0.12 * up * amt;
+  // warm village windows flicker cleanly like candle light
+  vec3 gw = textureLod(tex, p, 2.0).rgb;
+  float warm = smoothstep(0.08, 0.28, c.r - c.b) * step(0.52, q.y);
+  float warmH = smoothstep(0.08, 0.28, gw.r - gw.b) * step(0.52, q.y);
   float fl = 0.5 + 0.5 * snoise(vec2(floor(q.x * 70.0) * 1.7 + floor(q.y * 50.0) * 3.1, uTime * 2.6));
-  c *= 1.0 + warm * (fl - 0.35) * 0.35 * amt;
-  c += gw * warmH * fl * 0.22 * amt;
+  c *= 1.0 + warm * (fl - 0.35) * 0.30 * amt;
+  c += gw * warmH * fl * 0.14 * amt;
   float k = floor(uTime / 11.0), s = fract(uTime / 11.0) / 0.075;
   if (s < 1.0) {
     vec2 h = hash22(vec2(k, 3.7));
@@ -516,34 +526,127 @@ void main(){
   gl_FragColor = vec4(col * uDim, 1.0);
 }`,
 
-  // 8: Almond blossoms drifting into the animated starry village finale
-  8: /* glsl */ `${commonHeader}${noise}${hashes}${finaleAnimChunk}
+  // 8: Almond blossoms detach from Van Gogh's branches; camera tracks 1 real hero blossom left->right
+  //    on the wind as day turns to starry night, and the blossom blooms into a star in the finale
+  8: /* glsl */ `${commonHeader}
+uniform sampler2D uFly;
+uniform float uFlyOn;
+uniform vec4 uCrows[92];      // active real blossoms: orig cx, cy, hw, hh (almond UV)
+uniform vec4 uCrowPos[92];    // CPU-computed per frame: screen pos xy, scale, rot
+uniform float uCrowN, uCrowAsp;
+uniform vec4 uHeroSrc;        // hero blossom in almond UV: cx, cy, hw, hh
+uniform vec4 uHeroCur;        // hero blossom on screen: x, y, scale, rot
+uniform vec4 uHeroFx;         // x: flutterScaleX (0.45..1), y: starMorph (0..1), z: glowAmt, w: alpha
+${noise}${hashes}${finaleAnimChunk}
 void main(){
   float asp = uRes.x / uRes.y;
   vec2 uv = stirUv(vUv, asp);
+  float t = clamp(uT, 0.0, 1.0);
+  float bell = sin(3.14159265 * t);
+
+  // pan-coupled wind-swept transition from Almond Blossom (leaving left) -> Starry Village (entering right)
   vec2 p = uv * vec2(asp, 1.0);
-  float n = snoise(p * 2.5 + 3.0) * 0.3;
-  float e = uT * 1.6 - (1.0 - uv.y) * 0.8 - 0.3 + n + smoothstep(0.85, 1.0, uT) * 2.0;
-  float m = smoothstep(0.0, 0.25, e);
-  vec3 a = rawA(uv) * mix(1.0, 0.45, smoothstep(0.0, 0.7, uT)) * mix(vec3(1.0), vec3(0.6, 0.7, 1.0), uT);
-  vec3 b = uKindB > 0.5 ? texture2D(uTexB, uv).rgb : anim(uTexB, coverUv(uCoverB, uv), 1.0);
-  vec3 col = mix(a, b, m);
-  float vis = smoothstep(0.02, 0.15, uT) * (1.0 - smoothstep(0.85, 1.0, uT));
-  for (int L = 0; L < 3; L++) {
-    float fl = float(L), sc = 9.0 + fl * 6.0;
-    vec2 q = p * sc - vec2(sin(p.y * 4.0 + fl) * 0.8 + uT * 1.5, uT * (10.0 + fl * 6.0));
-    vec2 c = floor(q), l = fract(q) - 0.5, h = hash22(c + fl * 5.0 + 9.0);
-    if (h.x > 0.16 + fl * 0.04) continue;
-    l -= (h - 0.5) * 0.5;
-    float k = smoothstep(0.25, 0.75, uT + (uv.y - 0.5) * 0.5 + (h.y - 0.5) * 0.2);
-    float an = h.y * 6.28 + uT * 8.0;
-    vec2 r = mat2(cos(an), sin(an), -sin(an), cos(an)) * l;
-    float d = length(r * vec2(1.0, mix(2.0, 1.0, k)));
-    float sz = mix(0.17 + 0.08 * h.y, 0.035, k);
-    vec3 pc = mix(vec3(1.0, 0.95, 0.96), vec3(1.0, 0.92, 0.65), k);
-    col = mix(col, pc, smoothstep(sz, sz * 0.55, d) * vis * 0.95);
-    col += pc * exp(-d * d / 0.006) * k * 0.7 * vis;
+  float windN = snoise(vec2(uv.y * 2.8, t * 2.4 + uv.x * 1.1)) * 0.085
+              + snoise(vec2(uv.y * 7.5, t * 3.8)) * 0.025;
+  // night enters from the right as the camera pans left->right following the hero blossom
+  float front = mix(1.38, -0.38, smoothstep(0.14, 0.86, t));
+  float edge = (uv.x + windN) - front;
+  float m = smoothstep(-0.26, 0.26, edge);
+  m = mix(m, step(0.5, t), smoothstep(0.94, 1.0, abs(t * 2.0 - 1.0)));
+
+  // gentle horizontal wind drift on A as it falls behind, and slight arrival settle on B
+  vec2 pa = clamp(coverUv(uCoverA, uv), vec2(0.001), vec2(0.999));
+  vec3 baseA = texture2D(uTexA, pa).rgb;
+  if (uFlyOn > 0.5) {
+    vec4 fl = texture2D(uFly, pa);
+    // lifted blossoms vacate the branches right ahead of detachment so no ghost stays behind
+    float vacate = smoothstep(0.0, 0.05, t - pa.x * 0.09);
+    baseA = mix(baseA, fl.rgb, fl.a * vacate);
   }
+  // daytime teal deepens gracefully into twilight cobalt ahead of the night curtain
+  float dusk = smoothstep(0.12, 0.72, t);
+  vec3 duskA = baseA * mix(vec3(1.0), vec3(0.42, 0.52, 0.82), dusk * 0.78);
+
+  vec2 pb = clamp(coverUv(uCoverB, uv), vec2(0.001), vec2(0.999));
+  vec3 colB = uKindB > 0.5 ? texture2D(uTexB, uv).rgb : anim(uTexB, pb, 1.0);
+  vec3 col = mix(duskA, colB, m);
+
+  // subtle golden-blue twilight breeze sheen along the moving transition curtain
+  float breezeBand = exp(-edge * edge / 0.032) * bell;
+  col += mix(vec3(0.32, 0.58, 0.85), vec3(0.98, 0.86, 0.58), smoothstep(0.25, 0.85, uv.y)) * breezeBand * 0.14;
+
+  // ---- Real detached blossoms from Almond Blossom drifting left -> right with parallax
+  if (uFlyOn > 0.5 && uCrowN > 0.5) {
+    float petFade = smoothstep(0.0, 0.03, t) * (1.0 - smoothstep(0.62, 0.84, t));
+    vec3 petTint = mix(vec3(1.0), vec3(0.86, 0.92, 1.12), smoothstep(0.25, 0.78, t));
+    for (int i = 0; i < 92; i++) {
+      if (float(i) >= uCrowN) break;
+      vec4 p4 = uCrowPos[i];       // screen xy, scale, rot
+      vec4 c = uCrows[i];          // orig almond uv cx, cy, hw, hh
+      vec2 d = (uv - p4.xy) * vec2(asp, 1.0);
+      float sc = p4.z;
+      float rad = max(c.z * uCrowAsp, c.w) * sc * 1.15;
+      if (abs(d.x) > rad || abs(d.y) > rad) continue;
+      float ca = cos(p4.w), sa = sin(p4.w);
+      vec2 dr = mat2(ca, sa, -sa, ca) * d;
+      // back into almond picture UV offsets around c.xy
+      vec2 duv = vec2(dr.x / (uCrowAsp * sc), dr.y / sc);
+      if (abs(duv.x) > c.z || abs(duv.y) > c.w) continue;
+      float rawA = textureLod(uFly, c.xy + duv, 0.0).a;
+      float a = smoothstep(0.18, 0.82, rawA) * petFade;
+      if (a > 0.02) {
+        vec3 pc = textureLod(uTexA, c.xy + duv, 0.0).rgb * petTint;
+        // soft twilight rim so drifting petals blend gracefully into the deep starry sky
+        pc += vec3(0.22, 0.24, 0.30) * smoothstep(0.35, 0.78, t) * a;
+        col = mix(col, pc, a * 0.92);
+      }
+    }
+  }
+
+  // ---- HERO BLOSSOM: tracked left -> right by camera, then blooms into a star (Type A)
+  if (uFlyOn > 0.5 && uHeroFx.w > 0.005) {
+    vec2 hd = (uv - uHeroCur.xy) * vec2(asp, 1.0);
+    float hsc = uHeroCur.z;
+    float starMorph = uHeroFx.y;
+    float glowAmt = uHeroFx.z;
+    float hAlpha = uHeroFx.w;
+    float hDist = length(hd);
+
+    // soft golden starlight aura around the hero blossom as it enters the night sky
+    if (glowAmt > 0.005 && hDist < 0.28) {
+      float halo = exp(-hDist * hDist / (0.0022 + 0.0038 * starMorph));
+      float core = exp(-hDist * hDist / (0.00018 + 0.00022 * (1.0 - starMorph)));
+      // subtle 4-point Van Gogh star rays during the bloom
+      float aR = uHeroCur.w * 0.45;
+      vec2 sr = mat2(cos(aR), sin(aR), -sin(aR), cos(aR)) * hd;
+      float rays = (exp(-abs(sr.x) * 95.0 - abs(sr.y) * 14.0) + exp(-abs(sr.y) * 95.0 - abs(sr.x) * 14.0)) * starMorph;
+      col += vec3(1.0, 0.90, 0.62) * (halo * 0.62 + core * (0.95 + 0.55 * starMorph) + rays * 0.75) * glowAmt * hAlpha;
+    }
+
+    // the real painted Van Gogh blossom sprite (with 3D wind-flutter foreshortening)
+    float hRad = max(uHeroSrc.z * uCrowAsp, uHeroSrc.w) * hsc * 1.25;
+    if (hDist < hRad && starMorph < 0.98) {
+      float ch = cos(uHeroCur.w), sh = sin(uHeroCur.w);
+      vec2 hr = mat2(ch, sh, -sh, ch) * hd;
+      // 3D tumble feel in the breeze: gently foreshorten along petal's local axis
+      hr.x /= max(0.45, uHeroFx.x);
+      vec2 huv = vec2(hr.x / (uCrowAsp * hsc), hr.y / hsc);
+      if (abs(huv.x) <= uHeroSrc.z && abs(huv.y) <= uHeroSrc.w) {
+        float paH = smoothstep(0.16, 0.78, textureLod(uFly, uHeroSrc.xy + huv, 0.0).a);
+        if (paH > 0.02) {
+          vec3 pCol = textureLod(uTexA, uHeroSrc.xy + huv, 0.0).rgb;
+          // warm golden rim & illumination as it transforms into starlight
+          pCol = mix(pCol, vec3(1.0, 0.96, 0.80) * 1.25, starMorph * 0.88);
+          float vis = paH * (1.0 - smoothstep(0.55, 0.98, starMorph)) * hAlpha;
+          // gentle depth shadow while near the branches, fading away in flight
+          float drop = smoothstep(0.02, 0.14, t) * (1.0 - smoothstep(0.20, 0.42, t));
+          col = mix(col, pCol, vis);
+          col += vec3(1.0, 0.92, 0.68) * paH * glowAmt * 0.25 * (1.0 - drop) * hAlpha;
+        }
+      }
+    }
+  }
+
   gl_FragColor = vec4(col * uDim, 1.0);
 }`,
 
