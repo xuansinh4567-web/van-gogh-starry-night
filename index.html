@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>The Starry Night of Van Gogh</title>
+  <meta name="description" content="An immersive tribute to Vincent van Gogh — his paintings, his life and his gift to art, told in moving brushstrokes." />
+  <meta name="theme-color" content="#050a1a" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='%230b1a3f'/><circle cx='40' cy='24' r='9' fill='%23f2c14e'/><path d='M8 44c10-8 20-4 28-10s16-6 22-2' stroke='%235f9fd8' stroke-width='4' fill='none'/></svg>" />
+  <link rel="preload" href="/img/selfportrait-md.webp" as="image" />
+  <link rel="preload" href="/img/starry-full-md.webp" as="image" />
+</head>
+<body>
+  <canvas id="stage" aria-hidden="true"></canvas>
+  <canvas id="gallery" aria-hidden="true"></canvas>
+  <canvas id="trail" aria-hidden="true"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+  <div class="vignette" aria-hidden="true"></div>
+
+  <!-- ============ LOADER ============ -->
+  <div id="loader" role="status" aria-live="polite">
+    <div class="loader-inner">
+      <svg class="loader-ring" viewBox="0 0 200 200" aria-hidden="true">
+        <defs>
+          <filter id="rough"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="4"/><feDisplacementMap in="SourceGraphic" scale="5"/></filter>
+          <linearGradient id="ringGrad" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#f2c14e"/><stop offset="0.5" stop-color="#5f9fd8"/><stop offset="1" stop-color="#f4e4c1"/></linearGradient>
+        </defs>
+        <circle class="ring-bg" cx="100" cy="100" r="80" />
+        <circle class="ring-fg" cx="100" cy="100" r="80" filter="url(#rough)" />
+      </svg>
+      <svg class="loader-sign" viewBox="0 0 420 160" aria-hidden="true"><text x="50%" y="62%" text-anchor="middle">Vincent</text></svg>
+      <p class="loader-pct"><span>0</span>%</p>
+      <p class="loader-note">Preparing the palette</p>
+    </div>
+  </div>
+
+  <!-- ============ NAV ============ -->
+  <header class="nav">
+    <a href="#hero" class="nav-logo" data-cursor="link" aria-label="Back to top"><span>V</span><i></i><span>G</span></a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#museum" data-go="walk" data-cursor="link">Museum</a>
+      <a href="#museum" data-go="life" data-cursor="link">Life</a>
+      <a href="#museum" data-go="legacy" data-cursor="link">Legacy</a>
+      <a href="#thanks" data-cursor="link">Epilogue</a>
+    </nav>
+    <button class="sound" type="button" aria-pressed="false" aria-label="Play ambient music" data-cursor="link">
+      <span class="bars"><i></i><i></i><i></i><i></i><i></i></span><em>Sound</em>
+    </button>
+    <div class="nav-progress"><i></i></div>
+  </header>
+
+  <main>
+    <!-- ============ HERO ============ -->
+    <section id="hero" class="hero">
+      <p class="latin latin-1" data-split>Per aspera ad astra.</p>
+      <p class="latin latin-2" data-split>Ars longa, vita brevis.</p>
+      <span class="pill pill-1"></span>
+      <span class="pill pill-2"></span>
+      <span class="pill pill-3"></span>
+      <span class="bokeh b1"></span><span class="bokeh b2"></span><span class="bokeh b3"></span>
+
+      <div class="hero-portrait">
+        <div class="rays"></div>
+        <img src="/img/selfportrait-md.webp" srcset="/img/selfportrait-md.webp 1600w, /img/selfportrait-hd.webp 2560w" sizes="(max-width: 768px) 90vw, 45vw" alt="Vincent van Gogh, Self-Portrait, 1887" />
+        <svg class="arc-text" viewBox="0 0 500 500" aria-hidden="true">
+          <defs><path id="arcPath" d="M 70 260 A 180 180 0 0 1 430 260" /></defs>
+          <text><textPath href="#arcPath" startOffset="50%" text-anchor="middle">The Starry Night of</textPath></text>
+        </svg>
+      </div>
+
+      <figure class="hero-frame" data-cursor="view">
+        <div class="frame-gold">
+          <img src="/img/starry-full-md.webp" alt="The Starry Night, 1889" />
+          <span class="corner c1"></span><span class="corner c2"></span><span class="corner c3"></span><span class="corner c4"></span>
+        </div>
+      </figure>
+
+      <h1 class="hero-title" aria-label="Van Gogh">
+        <span class="word"><b>V</b><b>A</b><b>N</b></span><span class="word"><b>G</b><b>O</b><b>G</b><b>H</b></span>
+      </h1>
+      <p class="hero-sub" data-split>The Starry Night of Van Gogh</p>
+      <p class="hero-dates"><span>1853</span><i></i><span>1890</span></p>
+
+      <a href="#museum" class="scroll-cue" data-cursor="link">
+        <span>Scroll to enter the museum</span>
+        <i></i>
+      </a>
+    </section>
+
+    <!-- ============ MUSEUM (scroll-driven WebGL film) ============ -->
+    <section id="museum" class="museum" aria-label="A walk through the Van Gogh museum and into his paintings"></section>
+
+    <!-- ============ THANKS ============ -->
+    <footer id="thanks" class="thanks">
+      <p class="eyebrow">Epilogue</p>
+      <h2 class="thanks-title" data-split>Thank you, Vincent.</h2>
+      <svg class="thanks-sign" viewBox="0 0 520 180" aria-hidden="true"><text x="50%" y="66%" text-anchor="middle">Vincent</text></svg>
+      <p class="credits">Paintings by Vincent van Gogh are in the public domain (images via Wikimedia Commons). The prologue scene, the swirling-sky studies and the closing starry village (a digital homage signed by its artist on DeviantArt) are modern tributes, not works by Van Gogh. Music is generated live in your browser.</p>
+      <a href="#hero" class="back-top" data-cursor="link">Back to the stars ↑</a>
+    </footer>
+  </main>
+
+  <!-- museum overlays -->
+  <aside id="catalogue" aria-label="Catalogue of the collection">
+    <p class="eyebrow">Gallery I · The Collection</p>
+    <h2 class="cat-title">Twelve windows into Vincent</h2>
+    <ol class="cat-list"></ol>
+    <p class="cat-hint">Tap a title to look closer</p>
+  </aside>
+  <div id="now-passing" aria-live="polite"><span class="np-k">Now passing</span><strong></strong><em></em></div>
+  <div id="captions" aria-live="polite"></div>
+  <div id="panels"></div>
+  <nav id="scene-dots" aria-label="Paintings"></nav>
+
+  <!-- lightbox -->
+  <div id="lightbox" role="dialog" aria-modal="true" aria-label="Painting viewer" hidden>
+    <button class="lb-close" aria-label="Close" data-cursor="link">×</button>
+    <button class="lb-prev" aria-label="Previous painting" data-cursor="link">‹</button>
+    <figure class="lb-fig"><div class="lb-frame"><img alt="" /></div><figcaption><strong></strong><span></span></figcaption></figure>
+    <button class="lb-next" aria-label="Next painting" data-cursor="link">›</button>
+  </div>
+
+  <div class="cursor" aria-hidden="true"><span class="cursor-ring"><em></em></span><span class="cursor-dot"></span></div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

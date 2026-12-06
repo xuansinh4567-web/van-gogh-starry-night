@@ -1,0 +1,334 @@
+import * as THREE from 'three';
+import { fullscreenVert, skyFrag, copyFrag, compositeFrag } from './glsl.js';
+import { img, aspectOf, chain, finale, LEN } from '../data.js';
+import crowList from '../crows.json';
+
+const ZOOM = 1.035;
+
+/** Cover-fit an image into the screen keeping a focal point in view → uv transform (ox, oy, sx, sy), GL y-up. */
+export function coverOf(imgAspect, screenAspect, focal = [0.5, 0.5]) {
+  let sx = Math.min(1, screenAspect / imgAspect) / ZOOM;
+  let sy = Math.min(1, imgAspect / screenAspect) / ZOOM;
+  const fx = focal[0], fy = 1 - focal[1];
+  const ox = Math.min(Math.max(fx - sx / 2, 0), 1 - sx);
+  const oy = Math.min(Math.max(fy - sy / 2, 0), 1 - sy);
+  return new THREE.Vector4(ox, oy, sx, sy);
+}
+
+/** Homography mapping the unit square onto quad (BL, BR, TR, TL), returned inverted (quad → square). */
+function quadInverse([q0, q1, q2, q3]) {
+  const [x0, y0] = q0, [x1, y1] = q1, [x2, y2] = q2, [x3, y3] = q3;
+  const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3;
+  const dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3;
+  let a, b, c, d, e, f, g, h;
+  if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) {
+    a = x1 - x0; b = x3 - x0; c = x0; d = y1 - y0; e = y3 - y0; f = y0; g = 0; h = 0;
+  } else {
+    const det = dx1 * dy2 - dx2 * dy1;
+    g = (dx3 * dy2 - dx2 * dy3) / det;
+    h = (dx1 * dy3 - dx3 * dy1) / det;
+    a = x1 - x0 + g * x1; b = x3 - x0 + h * x3; c = x0;
+    d = y1 - y0 + g * y1; e = y3 - y0 + h * y3; f = y0;
+  }
+  return new THREE.Matrix3().set(a, b, c, d, e, f, g, h, 1).invert();
+}
+
+/** Build the scroll timeline: list of segments with start/end in "screen units". */
+export function buildTimeline() {
+  const segs = [];
+  let u = 0;
+  const push = (type, len, extra = {}) => { segs.push({ type, start: u, end: u + len, len, ...extra }); u += len; };
+  push('paintIn', LEN.paintIn);
+  push('walk', LEN.walk);
+  push('approach', LEN.approach);
+  chain.forEach((s, i) => {
+    push('hold', LEN.hold, { i });
+    if (i < chain.length - 1) push(s.into.type, LEN[s.into.type], { i });
+  });
+  push('exit', LEN.exit, { i: chain.length - 1 });
+  return { segs, total: u };
+}
+
+export class Engine {
+  constructor(canvas, { mobile = false, reducedMotion = false, gallery } = {}) {
+    this.gallery = gallery;
+    this.mobile = mobile;
+    this.reduced = reducedMotion;
+    this.timeline = buildTimeline();
+    this.P = 0;                 // position along the timeline (units)
+    this.dim = 1;
+    this.textures = new Map();
+    this.loading = new Map();
+    this.mouse = new THREE.Vector2(0.5, 0.5);
+    this.mouseTarget = new THREE.Vector2(0.5, 0.5);
+    this.mouseAmt = 0;
+    this.par = new THREE.Vector2();
+    this.clock = new THREE.Clock();
+    this.state = { seg: null, t: 0 };
+
+    const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }));
+    r.outputColorSpace = THREE.LinearSRGBColorSpace;   // keep raw sRGB values end to end
+    r.setClearColor(0x050a1a, 1);
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    r.setPixelRatio(this.dpr);
+    this.maxAniso = r.capabilities.getMaxAnisotropy();
+    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.blank = new THREE.DataTexture(new Uint8Array([8, 14, 34, 255]), 1, 1); this.blank.needsUpdate = true;
+
+    const quad = mat => { const s = new THREE.Scene(); const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); m.frustumCulled = false; s.add(m); return s; };
+    const rt = (opts = {}) => new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false, ...opts });
+
+    this.skyRT = rt();
+    this.skyMat = new THREE.ShaderMaterial({ vertexShader: fullscreenVert, fragmentShader: skyFrag, depthTest: false,
+      uniforms: { uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uMouse: { value: this.mouse }, uMouseAmt: { value: 0 } } });
+    this.skyScene = quad(this.skyMat);
+
+    // the 2D museum canvas, uploaded only while the brush paints it in over the sky
+    this.galTex = new THREE.CanvasTexture(gallery.canvas);
+    this.galTex.minFilter = THREE.LinearFilter; this.galTex.generateMipmaps = false;
+
+    this.compRT = rt();
+    this.comp = new THREE.ShaderMaterial({ vertexShader: fullscreenVert, fragmentShader: compositeFrag, depthTest: false,
+      uniforms: {
+        uTexA: { value: this.blank }, uTexB: { value: this.blank }, uKindA: { value: 0 }, uKindB: { value: 0 },
+        uCoverA: { value: new THREE.Vector4(0, 0, 1, 1) }, uCoverB: { value: new THREE.Vector4(0, 0, 1, 1) },
+        uRes: { value: new THREE.Vector2(1, 1) }, uPar: { value: this.par }, uMouse: { value: this.mouse },
+        uMode: { value: 0 }, uT: { value: 0 }, uSweep: { value: 0 }, uSeed: { value: 0 }, uAspB: { value: 1 },
+        uMouseAmt: { value: 0 }, uDim: { value: 1 }, uTime: { value: 0 }, uAnimA: { value: 0 }, uAnimB: { value: 0 }, uHinv: { value: new THREE.Matrix3() },
+        uView0: { value: new THREE.Vector4() }, uView1: { value: new THREE.Vector4() }, uRound: { value: 0 }, uMC: { value: new THREE.Vector2(0.5, 0.5) }, uFly: { value: this.blank }, uFlyOn: { value: 0 },
+        uCrows: { value: Array.from({ length: 160 }, (_, i) => new THREE.Vector4(...(crowList[i] || [0, 0, 0, 0]))) },
+        uCrowN: { value: Math.min(160, crowList.length) }, uCrowAsp: { value: aspectOf('crows') },
+      } });
+    this.compScene = quad(this.comp);
+    this.copyMat = new THREE.ShaderMaterial({ vertexShader: fullscreenVert, fragmentShader: copyFrag, depthTest: false, uniforms: { uTex: { value: this.compRT.texture } } });
+    this.copyScene = quad(this.copyMat);
+
+    this.resize();
+    window.addEventListener('resize', () => { clearTimeout(this._rt); this._rt = setTimeout(() => this.resize(), 150); });
+    document.addEventListener('visibilitychange', () => (this.hidden = document.hidden));
+  }
+
+  // ---------------- assets ----------------
+  loadTexture(key) {
+    if (this.textures.has(key)) return Promise.resolve(this.textures.get(key));
+    if (this.loading.has(key)) return this.loading.get(key);
+    const p = new THREE.TextureLoader().loadAsync(img(key, 'hd')).then(tex => {
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.anisotropy = this.maxAniso;
+      this.renderer.initTexture(tex);
+      this.textures.set(key, tex); this.loading.delete(key);
+      return tex;
+    }).catch(() => { this.loading.delete(key); return null; });
+    this.loading.set(key, p);
+    return p;
+  }
+
+  /** keep hd textures near the current chain position (all of them on desktop) */
+  manage(ci) {
+    const win = this.mobile ? 2 : 99;
+    const keep = new Set(chain.filter((_, i) => Math.abs(i - ci) <= win).map(s => s.key));
+    if (!this.mobile || ci >= chain.length - 2) keep.add(finale.key);
+    if (!this.mobile || Math.abs(ci - chain.findIndex(s => s.key === 'crows')) <= 1) keep.add('crows-fly');
+    keep.forEach(k => this.loadTexture(k));
+    if (this.mobile) for (const [k, t] of this.textures) if (!keep.has(k)) { t.dispose(); this.textures.delete(k); }
+  }
+
+  // ---------------- sizing ----------------
+  resize() {
+    this.w = window.innerWidth; this.h = window.innerHeight;
+    const r = this.renderer;
+    r.setSize(this.w, this.h, false);
+    const bw = Math.round(this.w * this.dpr), bh = Math.round(this.h * this.dpr);
+    const s = (k) => [Math.max(2, Math.round(bw * k)), Math.max(2, Math.round(bh * k))];
+    this.skyRT.setSize(...s(this.mobile ? 0.38 : 0.5));
+    this.compRT.setSize(...s(this.mobile ? 0.55 : 0.7));
+    this.skyMat.uniforms.uRes.value.set(this.w, this.h);
+    this.comp.uniforms.uRes.value.set(bw, bh);
+    this.gallery.resize();
+    this.aspect = this.w / this.h;
+  }
+
+  setPointer(x, y) { this.mouseTarget.set(x / this.w, 1 - y / this.h); this.lastMove = performance.now(); }
+
+  // ---------------- timeline lookup ----------------
+  segmentAt(P) {
+    const { segs, total } = this.timeline;
+    if (P <= 0) return { seg: { type: 'before' }, t: 0 };
+    if (P >= total) return { seg: { type: 'after' }, t: 1 };
+    for (const s of segs) if (P < s.end) return { seg: s, t: (P - s.start) / s.len };
+    return { seg: { type: 'after' }, t: 1 };
+  }
+  segStart(type, i) { const s = this.timeline.segs.find(x => x.type === type && (i === undefined || x.i === i)); return s ? s.start : 0; }
+
+  // ---------------- source helpers ----------------
+  setSource(which, src) {
+    const u = this.comp.uniforms;
+    u['uAnim' + which].value = src && src.key === finale.key ? 1 : 0;
+    if (src === 'sky') { u['uTex' + which].value = this.skyRT.texture; u['uKind' + which].value = 1; return true; }
+    if (src === 'museum') { u['uTex' + which].value = this.galTex; u['uKind' + which].value = 1; return false; }
+    const tex = this.textures.get(src.key);
+    if (!tex) { u['uTex' + which].value = this.skyRT.texture; u['uKind' + which].value = 1; return true; }
+    u['uTex' + which].value = tex; u['uKind' + which].value = 0;
+    u['uCover' + which].value.copy(coverOf(aspectOf(src.key), this.aspect, src.focal));
+    return false;
+  }
+
+  droste(i) {
+    const A = chain[i], B = chain[i + 1];
+    const aA = aspectOf(A.key);
+    let q = A.into.quad;
+    if (A.into.eye) {                     // a box around the iris, shaped like the next picture
+      const [cx, cy, r] = A.into.eye, w = (aspectOf(B.key) * 2 * r) / aA;
+      q = [[cx - w / 2, cy - r], [cx + w / 2, cy - r], [cx + w / 2, cy + r], [cx - w / 2, cy + r]];
+    }
+    const quad = q.map(([x, y]) => [x / 100, 1 - y / 100]);   // TL, TR, BR, BL in GL uv
+    const [TL, TR, BR, BL] = quad;
+    const u = this.comp.uniforms;
+    u.uHinv.value.copy(quadInverse([BL, BR, TR, TL]));
+    const cov = coverOf(aA, this.aspect, A.focal);
+    u.uView0.value.set(cov.x + cov.z / 2, cov.y + cov.w / 2, cov.z, cov.w);
+    const xs = quad.map(q => q[0]), ys = quad.map(q => q[1]);
+    const bw = Math.max(...xs) - Math.min(...xs), bh = Math.max(...ys) - Math.min(...ys);
+    const cx = xs.reduce((a, b) => a + b) / 4, cy = ys.reduce((a, b) => a + b) / 4;
+    let w, h;
+    if ((bw * aA) / bh > this.aspect) { h = bh * 0.88; w = (h * this.aspect) / aA; } else { w = bw * 0.88; h = (w * aA) / this.aspect; }
+    u.uView1.value.set(cx, cy, w, h);
+    u.uAspB.value = aspectOf(B.key);
+    u.uRound.value = A.into.eye ? A.into.eye[3] / A.into.eye[2] : 0;   // pupil size relative to the picture box
+  }
+
+  /** match cut: zoom into a round shape of A, swap to the matching shape of B at the same spot, zoom out */
+  matchCut(i, t) {
+    const A = chain[i], B = chain[i + 1], { from, to } = A.into, u = this.comp.uniforms;
+    const Rs = 0.6 * Math.min(1, this.aspect);             // the shape's radius at the swap, in screen heights (narrow side on phones)
+    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+    const syA = from[2] / 100 / Rs, sxA = (syA * this.aspect) / aspectOf(A.key);
+    const A1 = new THREE.Vector4(clamp(from[0] / 100 - sxA / 2, 0, 1 - sxA), clamp(1 - from[1] / 100 - syA / 2, 0, 1 - syA), sxA, syA);
+    const mx = (from[0] / 100 - A1.x) / sxA, my = (1 - from[1] / 100 - A1.y) / syA;   // where the shape sits on screen
+    const syB = to[2] / 100 / Rs, sxB = (syB * this.aspect) / aspectOf(B.key);
+    const B1 = new THREE.Vector4(to[0] / 100 - mx * sxB, 1 - to[1] / 100 - my * syB, sxB, syB);
+    // dive in, settle on the shape while it turns into the other one, then pull out of it
+    u.uCoverA.value.copy(zoomTo(u.uCoverA.value, A1, ease(clamp(t / 0.5, 0, 1))));
+    u.uCoverB.value.copy(zoomTo(B1, u.uCoverB.value, ease(clamp((t - 0.5) / 0.5, 0, 1))));
+    u.uMC.value.set(mx, my);
+    u.uT.value = smooth(0.36, 0.66, t);
+  }
+
+  // ---------------- frame ----------------
+  render() {
+    if (this.hidden) return;
+    const time = this.clock.getElapsedTime();
+    const r = this.renderer, u = this.comp.uniforms;
+    const { seg, t } = this.segmentAt(this.P);
+    this.state = { seg, t };
+
+    this.mouse.lerp(this.mouseTarget, 0.08);
+    const active = !this.mobile && performance.now() - (this.lastMove || 0) < 1400;
+    this.mouseAmt += ((active ? 1 : 0) - this.mouseAmt) * 0.04;
+
+    let mode = 0, needSky = false, heavy = false, live = 0, gal = 0, skipGL = false;
+    u.uT.value = t;
+    u.uSeed.value = (seg.i ?? 0) * 3.7 + (seg.type === 'exit' ? 9 : 0);
+
+    switch (seg.type) {
+      case 'before':
+        needSky = this.setSource('A', 'sky'); break;
+      case 'after':                               // the finale lives on behind the epilogue
+        needSky = this.setSource('A', finale); live = 1; break;
+      case 'paintIn':
+        needSky = this.setSource('A', 'sky'); this.setSource('B', 'museum');
+        this.gallery.draw('walk', 0, time); this.galTex.needsUpdate = true;
+        mode = this.reduced ? 3 : 1; u.uSweep.value = 3; heavy = true; break;
+      case 'walk':
+        this.gallery.draw('walk', t, time); gal = 1; skipGL = true; break;
+      case 'approach':
+        this.gallery.draw('approach', t, time); gal = 1 - smooth(0.95, 1, t);
+        if (t < 0.9) skipGL = true; else needSky = this.setSource('A', chain[0]);
+        break;
+      case 'hold':
+        needSky = this.setSource('A', chain[seg.i]);
+        live = Math.min(smooth(0, 0.18, t), 1 - smooth(0.82, 1, t)); break;
+      case 'droste': case 'brush': {
+        needSky = this.setSource('A', chain[seg.i]);
+        needSky = this.setSource('B', chain[seg.i + 1]) || needSky;
+        const drosteOk = seg.type === 'droste' && u.uKindA.value === 0 && u.uKindB.value === 0;
+        if (this.reduced) mode = 3;
+        else if (drosteOk) { this.droste(seg.i); mode = 2; }
+        else { mode = 1; u.uSweep.value = chain[seg.i].into.sweep ?? 1; }
+        heavy = mode !== 3; break;
+      }
+      case 'tilt': {
+        // look up: A pans to the top of its sky and leans in; B is painted top-down from its own sky,
+        // then the view drifts down to B's usual framing
+        needSky = this.setSource('A', chain[seg.i]);
+        needSky = this.setSource('B', chain[seg.i + 1]) || needSky;
+        if (this.reduced) { mode = 3; break; }
+        const look = ease(Math.min(1, t / 0.5));
+        if (u.uKindA.value === 0) u.uCoverA.value.copy(skyward(u.uCoverA.value, look, 0.16));
+        const settle = ease(Math.min(1, Math.max(0, (t - 0.55) / 0.45)));
+        if (u.uKindB.value === 0) u.uCoverB.value.copy(skyward(u.uCoverB.value, 1 - settle, 0.16));
+        u.uT.value = Math.min(1, Math.max(0, (t - 0.3) / 0.62));
+        mode = 1; u.uSweep.value = 0; heavy = true; break;
+      }
+      case 'match': case 'ink': case 'wind': case 'crows': {
+        needSky = this.setSource('A', chain[seg.i]);
+        needSky = this.setSource('B', chain[seg.i + 1]) || needSky;
+        if (this.reduced || u.uKindA.value !== 0 || u.uKindB.value !== 0) { mode = 3; break; }
+        heavy = true;
+        if (seg.type === 'crows') {             // the painted crows fly out too, when their layer is ready
+          const fly = this.textures.get('crows-fly');
+          u.uFly.value = fly || this.blank; u.uFlyOn.value = fly && chain[seg.i].key === 'crows' ? 1 : 0;
+        }
+        if (seg.type !== 'match') { mode = { ink: 5, wind: 6, crows: 7 }[seg.type]; break; }
+        this.matchCut(seg.i, t); mode = 4; break;
+      }
+      case 'exit':
+        needSky = this.setSource('A', chain[seg.i]);
+        needSky = this.setSource('B', finale) || needSky;
+        mode = this.reduced ? 3 : u.uKindB.value === 0 ? 8 : 1; u.uSweep.value = 0;   // blossoms drift up into stars heavy = true; break;
+    }
+    u.uMode.value = mode;
+    if (gal !== this._gal) { this._gal = gal; this.gallery.canvas.style.opacity = gal; this.gallery.canvas.style.visibility = gal > 0 ? 'visible' : 'hidden'; }
+    this.par.set((this.mouse.x - 0.5) * 0.014 * live, (this.mouse.y - 0.5) * 0.014 * live);
+    u.uMouseAmt.value = this.mouseAmt * live;
+    u.uDim.value = this.dim;
+    u.uTime.value = time;
+
+    if (needSky) {
+      this.skyMat.uniforms.uTime.value = time;
+      this.skyMat.uniforms.uMouseAmt.value = this.mouseAmt;
+      r.setRenderTarget(this.skyRT); r.render(this.skyScene, this.camera);
+    }
+    if (skipGL) { /* the gallery canvas covers the screen */ }
+    else if (heavy) {
+      r.setRenderTarget(this.compRT); r.render(this.compScene, this.camera);
+      r.setRenderTarget(null); r.render(this.copyScene, this.camera);
+    } else {
+      r.setRenderTarget(null); r.render(this.compScene, this.camera);
+    }
+
+    const ci = seg.i ?? (seg.type === 'approach' ? 0 : seg.type === 'after' ? chain.length - 1 : 0);
+    if (ci !== this._lastCi) { this._lastCi = ci; this.manage(ci); }
+  }
+}
+
+function smooth(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+
+function ease(x) { return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; }
+/** a cover framing moved towards the top of the picture and zoomed in by up to 'zoom', by amount e (0..1) */
+function skyward(cov, e, zoom) {
+  const k = 1 - zoom * e, sx = cov.z * k, sy = cov.w * k;
+  const cx = cov.x + cov.z / 2;
+  const ox = Math.min(Math.max(cx - sx / 2, 0), 1 - sx);
+  const oyTop = 1 - sy, oy = cov.y + (oyTop - cov.y) * e;
+  return new THREE.Vector4(ox, Math.min(oy, oyTop), sx, sy);
+}
+
+/** cover framing between c0 and c1 by e, zooming about the fixed point so the motion is a straight dive */
+function zoomTo(c0, c1, e) {
+  const r = c1.w / c0.w;
+  if (Math.abs(1 - r) < 1e-4) return new THREE.Vector4().lerpVectors(c0, c1, e);
+  const k = Math.pow(r, e);
+  const fx = (c1.x - c0.x * r) / (1 - r), fy = (c1.y - c0.y * r) / (1 - r);
+  return new THREE.Vector4(fx + (c0.x - fx) * k, fy + (c0.y - fy) * k, c0.z * k, c0.w * k);
+}
