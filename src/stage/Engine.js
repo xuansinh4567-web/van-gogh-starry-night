@@ -214,7 +214,7 @@ export class Engine {
     }
     // pre-warm upcoming transition shaders asynchronously (non-blocking)
     if (!this.reduced) {
-      const typeToMode = { brush: 1, tilt: 1, droste: 2, match: 4, ink: 5, wind: 6, crows: 7 };
+      const typeToMode = { brush: 1, tilt: 10, droste: 2, match: 4, ink: 5, wind: 6, crows: 7 };
       for (let j = ci; j <= Math.min(chain.length - 1, ci + 1); j++) {
         const m = typeToMode[chain[j]?.into?.type];
         if (m) this.warmMode(m);
@@ -390,17 +390,17 @@ export class Engine {
         heavy = mode !== 3; break;
       }
       case 'tilt': {
-        // look up: A pans to the top of its sky and leans in; B is painted top-down from its own sky,
-        // then the view drifts down to B's usual framing
+        // continuous one-arc sky pan + swirling sky morph:
+        // Rhône lifts smoothly into its starry sky as vortices awaken and morph directly into The Starry Night,
+        // which glides down into its full framing without any stop or seam
         needSky = this.setSource('A', chain[seg.i]);
         needSky = this.setSource('B', chain[seg.i + 1]) || needSky;
-        if (this.reduced) { mode = 3; break; }
-        const look = ease(Math.min(1, t / 0.5));
-        if (u.uKindA.value === 0) u.uCoverA.value.copy(skyward(u.uCoverA.value, look, 0.16));
-        const settle = ease(Math.min(1, Math.max(0, (t - 0.55) / 0.45)));
-        if (u.uKindB.value === 0) u.uCoverB.value.copy(skyward(u.uCoverB.value, 1 - settle, 0.16));
-        u.uT.value = Math.min(1, Math.max(0, (t - 0.3) / 0.62));
-        mode = 1; u.uSweep.value = 0; heavy = true; break;
+        if (this.reduced || u.uKindA.value !== 0 || u.uKindB.value !== 0) { mode = 3; break; }
+        const e = ease(t);
+        u.uCoverA.value.copy(skyward(u.uCoverA.value, e, 0.22));
+        u.uCoverB.value.copy(skyward(u.uCoverB.value, 1 - e, 0.22));
+        u.uT.value = t;
+        mode = 10; heavy = this.mobile; break;
       }
       case 'match': case 'ink': case 'wind': case 'crows': {
         needSky = this.setSource('A', chain[seg.i]);

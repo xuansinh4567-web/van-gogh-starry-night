@@ -554,4 +554,84 @@ void main(){
   vec3 col = uKindA > 0.5 ? texture2D(uTexA, uv).rgb : anim(uTexA, coverUv(uCoverA, uv), 1.0);
   gl_FragColor = vec4(col * uDim, 1.0);
 }`,
+
+  // 10: Continuous Sky Pan + Swirling Sky Morph (Rhône -> The Starry Night)
+  10: /* glsl */ `${commonHeader}${noise}
+float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+vec2 swirlField(vec2 uv, float asp){
+  vec2 a = vec2(asp, 1.0);
+  vec2 v = vec2(0.0);
+  // vortices aligned with The Starry Night's actual sky currents
+  vec2 d1 = (uv - vec2(0.47, 0.64)) * a;
+  v += vec2(-d1.y, d1.x) * exp(-dot(d1, d1) / 0.085) * 1.35;
+  vec2 d2 = (uv - vec2(0.71, 0.50)) * a;
+  v += vec2(d2.y, -d2.x) * exp(-dot(d2, d2) / 0.048) * 1.15;
+  vec2 d3 = (uv - vec2(0.24, 0.76)) * a;
+  v += vec2(-d3.y, d3.x) * exp(-dot(d3, d3) / 0.055) * 0.85;
+  vec2 d4 = (uv - vec2(0.90, 0.85)) * a;
+  v += vec2(-d4.y, d4.x) * exp(-dot(d4, d4) / 0.032) * 0.75;
+  // gentle S-wave wind + organic brushstroke curl
+  vec2 p = uv * a;
+  float n = snoise(p * 2.4 + vec2(0.0, -uT * 1.6));
+  float n2 = snoise(p * 5.2 + vec2(3.7, -uT * 2.4));
+  v += vec2(0.22 + 0.18 * sin(uv.y * 5.5 + uT * 2.5), 0.14 * cos(uv.x * 4.5)) * smoothstep(0.12, 0.75, uv.y);
+  v += vec2(cos(n * 3.14159), sin(n * 3.14159)) * (0.28 + 0.12 * n2);
+  return v / a;
+}
+
+void main(){
+  float asp = uRes.x / uRes.y;
+  vec2 uv = stirUv(vUv, asp);
+  float t = clamp(uT, 0.0, 1.0);
+  float bell = sin(3.14159265 * t);
+  float env = bell * pow(max(bell, 0.0), 0.25);
+
+  vec2 flow = swirlField(uv, asp);
+  float flowMag = length(flow * vec2(asp, 1.0));
+
+  // dampen displacement near viewport borders so outer edges never clamp/stretch
+  float edgeFade = smoothstep(0.0, 0.07, uv.x) * smoothstep(1.0, 0.93, uv.x)
+                 * smoothstep(0.0, 0.09, uv.y) * smoothstep(1.0, 0.93, uv.y);
+
+  // optical-flow matched displacement: A winds into the vortex, B unwinds out of the exact same vortex
+  vec2 offA = flow * (0.145 * pow(t, 0.85) * env * edgeFade);
+  vec2 offB = flow * (0.145 * pow(1.0 - t, 0.85) * env * edgeFade);
+  vec2 pA = clamp(coverUv(uCoverA, uv - offA), vec2(0.001), vec2(0.999));
+  vec2 pB = clamp(coverUv(uCoverB, uv + offB), vec2(0.001), vec2(0.999));
+
+  // subtle impasto directional streak along the vortex tangent at peak motion (zero at t=0 and t=1)
+  vec2 dir = flow * (0.011 * env * edgeFade);
+  vec3 cA = mix(texture2D(uTexA, pA).rgb,
+                0.5 * (texture2D(uTexA, clamp(pA - dir, 0.001, 0.999)).rgb + texture2D(uTexA, clamp(pA + dir, 0.001, 0.999)).rgb),
+                0.55 * env);
+  vec3 cB = mix(texture2D(uTexB, pB).rgb,
+                0.5 * (texture2D(uTexB, clamp(pB - dir, 0.001, 0.999)).rgb + texture2D(uTexB, clamp(pB + dir, 0.001, 0.999)).rgb),
+                0.55 * env);
+
+  // sky-first swirling wave reveal: guaranteed m=0 at t=0 and m=1 at t=1 everywhere with zero pop
+  vec2 p = uv * vec2(asp, 1.0);
+  float streak = snoise(p * 3.2 - flow * 1.4 + vec2(0.0, t * 1.8));
+  float skyLead = (1.0 - uv.y) * 0.22
+                + (0.14 - clamp(flowMag * 0.08, 0.0, 0.14))
+                + (streak * 0.5 + 0.5) * 0.14; // strictly in [0.0, 0.50]
+  float prog = mix(-0.22, 0.72, smoothstep(0.0, 1.0, t));
+  float m = smoothstep(skyLead - 0.22, skyLead + 0.22, prog);
+
+  vec3 col = mix(cA, cB, m);
+
+  // stars from Rhône bloom into swirling golden-cerulean halos as they meet The Starry Night's sky
+  vec3 haloA = textureLod(uTexA, pA, 3.5).rgb;
+  vec3 haloB = textureLod(uTexB, pB, 3.5).rgb;
+  vec3 starGlow = max(mix(haloA, haloB, m) - 0.42, 0.0);
+  float skyZone = smoothstep(0.18, 0.72, uv.y);
+  col += starGlow * vec3(1.15, 0.95, 0.58) * (0.42 * env * skyZone);
+
+  // delicate luminous paint ribbon riding along the morph crest
+  float crest = exp(-pow((m - 0.5) / 0.22, 2.0)) * env;
+  float ribbon = smoothstep(0.1, 0.85, flowMag) * (0.5 + 0.5 * streak);
+  col += mix(vec3(0.24, 0.52, 0.88), vec3(0.98, 0.84, 0.42), smoothstep(0.35, 0.8, uv.y + streak * 0.2)) * crest * ribbon * 0.22;
+
+  gl_FragColor = vec4(col * uDim, 1.0);
+}`,
 };
