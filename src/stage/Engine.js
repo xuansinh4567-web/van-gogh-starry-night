@@ -132,6 +132,7 @@ export class Engine {
       uHeroSrc: { value: new THREE.Vector4(ALMOND_HERO.cx, ALMOND_HERO.cy, ALMOND_HERO.hw, ALMOND_HERO.hh) },
       uHeroCur: { value: new THREE.Vector4() },
       uHeroFx: { value: new THREE.Vector4(1, 0, 0, 0) },
+      uStarInfo: { value: new THREE.Vector4(0.65, 0.42, 0, 0) },
     };
     this.comp = { uniforms: this.uniforms };
     this._modeScenes = new Map();
@@ -353,83 +354,121 @@ export class Engine {
   }
 
   /**
-   * Compute Almond Blossom -> Starry Village (Type A) camera pan, detached petals, and hero blossom tracking.
-   * All blossoms start at their exact pixel locations on Almond Blossom; camera tracks 1 hero blossom
-   * left -> right on the wind as day pans into starry night, then the hero blooms into a star in the finale.
+   * 4-beat poetic Almond Blossom -> Starry Village (Type A):
+   *   Beat 1 (0.00-0.30): All painted blossoms detach & stream swiftly off right while camera zooms into 1 solo hero blossom.
+   *   Beat 2 (0.30-0.52): Companion petals are gone; backdrop transitions cleanly into a deep Van Gogh blue night canvas.
+   *   Beat 3 (0.50-0.75): Solo blossom swoops 1 full graceful loop across the blue sky with a glowing stardust ribbon.
+   *   Beat 4 (0.72-1.00): Solo blossom dives into the star position, ignites into a star, and paints/reveals Starry Village outward from itself.
    */
   updateAlmond(t) {
     const u = this.comp.uniforms;
     const covA0 = coverOf(ALMOND_ASP, this.aspect, chain[chain.length - 1].focal);
     const covB1 = coverOf(FINALE_ASP, this.aspect, finale.focal);
-    const e = ease(t);
-    const zoom = 1 - 0.14 * Math.sin(Math.PI * t);
 
-    // Camera pans left -> right following the wind-blown hero blossom:
-    // Almond Blossom (A) glides to the left; Starry Village (B) glides in smoothly from the right
-    const sxA = covA0.z * zoom, syA = covA0.w * zoom;
-    const oxA = Math.min(1 - sxA, Math.max(0, covA0.x + (covA0.z - sxA) * 0.5 + 0.16 * e));
-    const oyA = Math.min(1 - syA, Math.max(0, covA0.y + (covA0.w - syA) * 0.5 - 0.04 * Math.sin(Math.PI * t)));
+    // Beat 1-2: Camera zooms into the hero blossom on Almond Blossom and pans rightward
+    const zA = ease(Math.min(1, t / 0.48));
+    const zoomA = 1 - 0.30 * zA;
+    const sxA = covA0.z * zoomA, syA = covA0.w * zoomA;
+    const oxA = Math.min(1 - sxA, Math.max(0, covA0.x + (ALMOND_HERO.cx - (covA0.x + covA0.z * 0.5)) * 0.35 * zA + 0.12 * zA));
+    const oyA = Math.min(1 - syA, Math.max(0, covA0.y + (ALMOND_HERO.cy - (covA0.y + covA0.w * 0.5)) * 0.35 * zA));
     u.uCoverA.value.set(oxA, oyA, sxA, syA);
 
-    const sxB = covB1.z * zoom, syB = covB1.w * zoom;
-    const oxB = Math.min(1 - sxB, Math.max(0, covB1.x + (covB1.z - sxB) * 0.5 - 0.14 * (1 - e)));
-    const oyB = Math.min(1 - syB, Math.max(0, covB1.y + (covB1.w - syB) * 0.5 + 0.03 * Math.sin(Math.PI * t)));
+    // Beat 4: Starry Village settles softly from a gentle zoom around the awakened star into full framing
+    const sB = ease(Math.min(1, Math.max(0, (t - 0.72) / 0.28)));
+    const zoomB = 1 - 0.06 * (1 - sB);
+    const sxB = covB1.z * zoomB, syB = covB1.w * zoomB;
+    const oxB = Math.min(1 - sxB, Math.max(0, covB1.x + (covB1.z - sxB) * 0.65));
+    const oyB = Math.min(1 - syB, Math.max(0, covB1.y + (covB1.w - syB) * 0.5));
     u.uCoverB.value.set(oxB, oyB, sxB, syB);
 
-    // Hero blossom: lifts off its exact branch spot on the left, dips gently, rides wind left -> right,
-    // and lands right on the bright swirling star at (0.654, 0.504) in Starry Village
+    // Exact screen coordinates: hero branch origin -> target glowing spiral star (0.654, 0.504) in Starry Village
     const sx0 = (ALMOND_HERO.cx - covA0.x) / covA0.z;
     const sy0 = (ALMOND_HERO.cy - covA0.y) / covA0.w;
     const sx1 = (0.654 - covB1.x) / covB1.z;
     const sy1 = (0.504 - covB1.y) / covB1.w;
 
-    const flight = ease(Math.min(1, Math.max(0, (t - 0.02) / 0.86)));
-    const hx = sx0 + (sx1 - sx0) * flight;
-    const dip = -0.105 * Math.sin(Math.PI * Math.min(1, flight * 1.4)) * (1 - flight);
-    const wave = 0.055 * Math.sin(flight * Math.PI * 2.1) * Math.sin(Math.PI * flight);
-    const hy = sy0 + (sy1 - sy0) * flight + dip + wave;
+    // Smooth continuous path function for the hero blossom (used both for hero position & its glowing loop trail!)
+    const heroPosAt = tau => {
+      const f1 = ease(Math.min(1, Math.max(0, (tau - 0.02) / 0.46)));      // Beat 1-2: branch -> center-sky
+      const f2 = ease(Math.min(1, Math.max(0, (tau - 0.48) / 0.26)));      // Beat 3: center-sky -> star landing
+      const midX = 0.46, midY = 0.50;
+      let x = sx0 + (midX - sx0) * f1 + (sx1 - midX) * f2;
+      let y = sy0 + (midY - sy0) * f1 + (sy1 - midY) * f2;
+      // Gentle gravity dip right after detaching from the branch
+      y -= 0.08 * Math.sin(Math.PI * Math.min(1, f1 * 1.35)) * (1 - f1);
+      // Beat 3 graceful 360° swooping loop right on the deep blue night canvas
+      const loopU = Math.min(1, Math.max(0, (tau - 0.46) / 0.28));
+      if (loopU > 0 && loopU < 1) {
+        const lu = ease(loopU);
+        const envL = Math.sin(Math.PI * lu);
+        const ang = -Math.PI * 0.55 + lu * Math.PI * 2.0;
+        x += Math.cos(ang) * 0.145 * envL;
+        y += Math.sin(ang) * 0.195 * envL;
+      }
+      return [x, y];
+    };
 
+    const [hx, hy] = heroPosAt(t);
     const sc0 = 1 / covA0.w;
-    const closeup = Math.sin(Math.PI * Math.min(1, flight * 1.05));
-    const starMorph = smooth(0.70, 0.94, t);
-    const hsc = sc0 * (1 + 0.72 * closeup) * (1 - 0.45 * starMorph);
-    const hRot = (0.38 * Math.sin(flight * 5.0) + flight * 1.9) * smooth(0.01, 0.15, t);
-    const flutterX = 1 - 0.34 * (0.5 - 0.5 * Math.cos(flight * 7.8)) * smooth(0.04, 0.20, t) * (1 - starMorph);
-    const glowAmt = smooth(0.42, 0.84, t) * (1 - smooth(0.93, 1.0, t));
-    const hAlpha = 1 - smooth(0.95, 1.0, t);
+    // Zoom boldly into the solo hero blossom in Beat 1-2, keep it iconic in Beat 3, then contract into star core in Beat 4
+    const zoomSolo = smooth(0.06, 0.34, t);
+    const starMorph = smooth(0.70, 0.84, t);
+    const hsc = sc0 * (1 + 1.25 * zoomSolo * (1 - 0.22 * smooth(0.46, 0.70, t))) * (1 - 0.65 * starMorph);
+    const hRot = (0.35 * Math.sin(t * 7.0) + ease(Math.min(1, t / 0.78)) * 3.8) * smooth(0.01, 0.14, t);
+    const flutterX = 1 - 0.32 * (0.5 - 0.5 * Math.cos(t * 14.0)) * smooth(0.04, 0.20, t) * (1 - starMorph);
+    const glowAmt = smooth(0.32, 0.72, t) * (1 - smooth(0.90, 1.0, t));
+    const hAlpha = 1 - smooth(0.94, 1.0, t);
 
     u.uHeroCur.value.set(hx, hy, hsc, hRot);
     u.uHeroFx.value.set(flutterX, starMorph, glowAmt, hAlpha);
 
-    // Companion real painted blossoms detaching from the branches & drifting left -> right with parallax
     const uCrows = u.uCrows.value, uPos = u.uCrowPos.value;
-    let n = 0;
-    const curSc = 1 / syA;
-    for (let i = 0; i < ALMOND_PETALS.length; i++) {
-      const p = ALMOND_PETALS[i];
-      const t0 = 0.01 + p.cx * 0.09 + p.h1 * 0.06;
-      const lt = Math.min(1, Math.max(0, (t - t0) / 0.78));
-      // exact starting position on the moving Almond Blossom canvas
-      let px = (p.cx - oxA) / sxA;
-      let py = (p.cy - oyA) / syA;
-      let sc = curSc;
-      let rot = 0;
-      if (lt > 0) {
-        const depth = 0.65 + p.h2 * 0.85; // parallax layer: far (0.65) .. close foreground (1.50)
-        const fall = Math.pow(lt, 1.15);
-        const gust = Math.pow(lt, 1.32);
-        // drift rightward with the wind, fall softly downward, bob in the breeze
-        px += (0.48 + 0.55 * depth) * gust;
-        py += -(0.18 + 0.14 * p.h1) * fall + 0.045 * Math.sin(lt * 7.5 + p.h1 * 12) * Math.sin(Math.PI * lt);
-        sc = curSc * (1 + (depth - 0.85) * 0.42 * smooth(0, 0.35, lt));
-        rot = (p.h1 > 0.5 ? 1 : -1) * (1.8 + 2.4 * p.h2) * lt + 0.4 * Math.sin(lt * 6 + p.h2 * 9);
+    if (t < 0.31) {
+      // Beat 1: Companion blossoms detach immediately and stream swiftly off the right edge of the painting
+      let n = 0;
+      const curSc = 1 / syA;
+      for (let i = 0; i < ALMOND_PETALS.length; i++) {
+        const p = ALMOND_PETALS[i];
+        const t0 = 0.005 + p.cx * 0.055 + p.h1 * 0.035;
+        const lt = Math.min(1, Math.max(0, (t - t0) / 0.24));
+        let px = (p.cx - oxA) / sxA;
+        let py = (p.cy - oyA) / syA;
+        let sc = curSc;
+        let rot = 0;
+        if (lt > 0) {
+          const depth = 0.7 + p.h2 * 0.9;
+          const gust = Math.pow(lt, 1.28);
+          px += (1.10 + 0.85 * depth) * gust;
+          py += -(0.16 + 0.14 * p.h1) * Math.pow(lt, 1.1) + 0.035 * Math.sin(lt * 7 + p.h1 * 12);
+          sc = curSc * (1 + (depth - 0.85) * 0.35 * smooth(0, 0.4, lt));
+          rot = (p.h1 > 0.5 ? 1 : -1) * (2.2 + 2.6 * p.h2) * lt;
+        }
+        if (px < -0.18 || px > 1.18 || py < -0.18 || py > 1.18) continue;
+        uCrows[n].set(p.cx, p.cy, p.hw, p.hh);
+        uPos[n].set(px, py, sc, rot);
+        n++;
       }
-      if (px < -0.18 || px > 1.18 || py < -0.18 || py > 1.18) continue;
-      uCrows[n].set(p.cx, p.cy, p.hw, p.hh);
-      uPos[n].set(px, py, sc, rot);
-      n++;
+      u.uCrowN.value = n;
+      u.uStarInfo.value.set(sx1, sy1, 0, 0);
+    } else {
+      // Beat 2-4: Companion petals are completely gone; reuse uCrowPos for the hero's glowing stardust loop trail
+      u.uCrowN.value = 0;
+      const trailVis = smooth(0.36, 0.48, t) * (1 - smooth(0.76, 0.88, t));
+      let tn = 0;
+      if (trailVis > 0.01) {
+        const N = 18;
+        for (let i = 0; i < N; i++) {
+          const frac = (i + 1) / N;
+          const tau = Math.max(0.02, t - frac * 0.14);
+          const [tx, ty] = heroPosAt(tau);
+          const alpha = (1 - frac) * (1 - frac) * trailVis;
+          const rad = (0.022 - 0.014 * frac) * (0.7 + 0.3 * smooth(0.48, 0.70, t));
+          uPos[tn].set(tx, ty, alpha, rad);
+          tn++;
+        }
+      }
+      u.uStarInfo.value.set(sx1, sy1, tn, 0);
     }
-    u.uCrowN.value = n;
   }
 
   // ---------------- frame ----------------
